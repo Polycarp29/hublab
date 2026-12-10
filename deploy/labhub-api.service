@@ -1,0 +1,18 @@
+# Env in /etc/labhub/api.env: LABHUB_AGENT_TOKEN, LABHUB_ADMIN_PASSWORD (first run only)
+[Unit]
+Description=labhub API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/labhub/api.env
+# Bind to the WireGuard/Tailscale address, not 0.0.0.0
+# -listen :8080 + -allow keeps working if the IP changes; -public-url is what agents use.
+ExecStart=/usr/local/bin/labhub-api -listen :8080 -data /var/lib/labhub -agent-dir /usr/local/lib/labhub/agents -public-url http://10.8.0.1:8080
+RestartSec=3
+StateDirectory=labhub
+Restart=always
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target

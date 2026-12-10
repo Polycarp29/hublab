@@ -1,0 +1,71 @@
+/* Design tokens, in the style of Parrot OS. Dark uses its desktop's colours
+   (parrot-core skel/.config/kdeglobals); light is our own companion to it.
+   Theme = class on <html>. */
+.th-dark {
+  --bg:#181818;
+  --surface:#232629;
+  --raised:#31363B;
+  --bar:#31363B;
+  --panel:#2A2E32;
+  --line:#43494F;
+  --line2:#616569;
+  --hover:#2D3236;
+  --text:#EFF0F1;
+  --muted:#A1A9B1;
+  --primary:#2ECC71;
+  --on-primary:#08170E;
+  --accent:#2ECC71;
+  --accent-soft:#233B2E;
+  --ok:#2ECC71;
+  --ok-soft:#233B2E;
+  --warn:#FF8F2B;
+  --warn-soft:#3B2C1D;
+  --danger:#F2707C;
+  --danger-line:#7A3540;
+  --info:#5DADE2;
+  --s1:#2ECC71;
+  --s2:#FF8F2B;
+  --shadow:none;
+  --wall1:#1D2422;
+  --wall2:#1B2A22;
+  --wall3:#1C5636;
+  --p-line:#F2707C;
+  --p-at:#FFD75F;
+  --p-host:#54FFFF;
+}
+
+.th-light {
+  --bg:#E6EAE7;
+  --surface:#FCFCFC;
+  --raised:#FFFFFF;
+  --bar:#E3E5E7;
+  --panel:#FCFCFC;
+  --line:#CBD1CD;
+  --line2:#A9B1AC;
+  --hover:#EFF2F0;
+  --text:#232629;
+  --muted:#555D63;
+  --primary:#17703F;
+  --on-primary:#FFFFFF;
+  --accent:#17703F;
+  --accent-soft:#DDF3E6;
+  --ok:#17703F;
+  --ok-soft:#DDF3E6;
+  --warn:#9A4700;
+  --warn-soft:#FFEEDD;
+  --danger:#B3263A;
+  --danger-line:#E3A9B1;
+  --info:#1F6391;
+  --s1:#1E9A57;
+  --s2:#C8600A;
+  --shadow:none;
+  --wall1:#DDE5E0;
+  --wall2:#D3E2D9;
+  --wall3:#A9D8BD;
+  --p-line:#B3263A;
+  --p-at:#8A5A00;
+  --p-host:#0B6A75;
+}
+
+.th-dark { color-scheme: dark; }
+.th-light { color-scheme: light; }

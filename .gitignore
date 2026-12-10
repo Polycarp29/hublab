@@ -1,0 +1,20 @@
+# Private: databases hold password hashes and secrets
+data/
+.dev/
+*.db
+*.db-shm
+*.db-wal
+*.env
+.env*
+agent.json
+*.pem
+*.key
+
+# Built or downloaded
+bin/
+node_modules/
+backend/internal/web/dist/
+
+# Personal settings
+.claude/
+.vscode/

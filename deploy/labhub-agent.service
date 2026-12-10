@@ -1,0 +1,19 @@
+# Install: copy binary to /usr/local/bin/labhub-agent, put env in /etc/labhub/agent.env:
+#   LABHUB_HUB=ws://10.8.0.1:8080/agent/v1/connect
+#   LABHUB_AGENT_TOKEN=<same token as the hub>
+# then: systemctl enable --now labhub-agent
+[Unit]
+Description=labhub agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/labhub/agent.env
+ExecStart=/usr/local/bin/labhub-agent
+Restart=always
+RestartSec=5
+# Shells run as this user. Use a dedicated admin account rather than root.
+User=labadmin
+
+[Install]
+WantedBy=multi-user.target
