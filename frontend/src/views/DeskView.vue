@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import AlertBell from '@/components/AlertBell.vue'
 import LhButton from '@/components/LhButton.vue'
 import LhIcon from '@/components/LhIcon.vue'
 import LhMeter from '@/components/LhMeter.vue'
 import LhModal from '@/components/LhModal.vue'
 import LhWallpaper from '@/components/LhWallpaper.vue'
 import DeskWindow from '@/desk/DeskWindow.vue'
+import WinIcon from '@/desk/WinIcon.vue'
+import WinTaskbar from '@/desk/WinTaskbar.vue'
+import WinWallpaper from '@/desk/WinWallpaper.vue'
+import { isWindows, isWindowsName } from '@/desk/skin'
 import { roomy, setHome, type FrameMessage } from '@/desk/embed'
-import { homeApps, place, serverApps, useWindows, type App, type Snap, type Win } from '@/desk/windows'
+import { homeApps, place, serverApps, useWindows, winApps, type App, type Snap, type Win } from '@/desk/windows'
 import { fmtAgo, fmtUptime, memPct, problems } from '@/api/format'
 import { useAuthStore } from '@/stores/auth'
 import { useServersStore } from '@/stores/servers'
@@ -28,9 +33,12 @@ onBeforeUnmount(store.startPolling())
 
 const server = computed(() => store.list.find((s) => s.name === desk.space) ?? null)
 watch(() => store.updatedAt, (t) => { if (t) desk.prune(store.list.map((s) => s.name)) })
+// A Windows computer's screen looks like Windows.
+const win = computed(() => !!server.value && isWindows(server.value))
+const taskbar = ref<InstanceType<typeof WinTaskbar> | null>(null)
 const dock = computed(() => desk.space
-  ? serverApps.filter((a) => !a.cap || (operator.value && server.value?.caps.includes(a.cap)))
-  : homeApps.filter((a) => !a.owner || isOwner.value))
+  ? (win.value ? winApps : serverApps).filter((a) => !a.cap || (operator.value && server.value?.caps.includes(a.cap)))
+  : homeApps.filter((a) => (!a.owner || isOwner.value) && (!a.cap || operator.value)))
 const pathOf = (a: App) => a.path.replace('{name}', encodeURIComponent(desk.space))
 const usable = (a: App) => !a.path.includes('{name}') || a.key === 'server' || !!server.value?.online
 const dotColor = (s: Server) => !s.online ? 'var(--muted)' : problems(s).length ? 'var(--warn)' : 'var(--ok)'
@@ -93,7 +101,7 @@ function onMessage(ev: MessageEvent) {
   if (!w) return
   if (msg.labhub === 'title') { w.title = msg.title; w.path = msg.path }
   else if (msg.labhub === 'open' && msg.path.startsWith('/')) open(msg.path)
-  else if (msg.labhub === 'focus') { menu.value = null; if (w.space === desk.space) desk.focus(w.id) }
+  else if (msg.labhub === 'focus') { menu.value = null; taskbar.value?.hide(); if (w.space === desk.space) desk.focus(w.id) }
   else if (msg.labhub === 'signedout') { auth.user = null; void router.push({ name: 'login' }) }
 }
 onMounted(() => window.addEventListener('message', onMessage))
@@ -161,10 +169,11 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 </script>
 
 <template>
-  <div class="desk">
-    <LhWallpaper />
+  <div class="desk" :class="{ win11: win }">
+    <WinWallpaper v-if="win" />
+    <LhWallpaper v-else />
     <h1 class="sr-only">Desktop</h1>
-    <header class="panel">
+    <header v-if="!win" class="panel">
       <button type="button" class="start" :aria-expanded="menu === 'apps'" aria-haspopup="menu" @click="showMenu('apps')"><LhIcon name="server" :size="20" /><span>labhub</span></button>
       <nav class="tabs" aria-label="Screens">
         <button type="button" class="tab" :class="{ on: !desk.space }" :aria-current="!desk.space ? 'true' : undefined" @click="desk.space = ''"><LhIcon name="home" :size="16" />Home</button>
@@ -175,13 +184,14 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
       </nav>
       <div class="tray">
         <span v-if="load" class="mono load" title="Average of the servers that are online"><span class="muted">CPU</span> {{ load.cpu }}% <span class="muted">MEM</span> {{ load.mem }}%</span>
+        <AlertBell @open="open($event)" />
         <button type="button" class="ib" :aria-label="theme.theme === 'light' ? 'Dark theme' : 'Light theme'" :title="theme.theme === 'light' ? 'Dark theme' : 'Light theme'" @click="theme.toggle()"><LhIcon name="sun" :size="17" /></button>
         <time class="clock" :datetime="now.toISOString()"><b>{{ now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) }}</b><span class="muted">{{ now.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) }}</span></time>
       </div>
     </header>
 
     <div class="rest">
-      <nav class="dock" :aria-label="desk.space ? `Apps on ${desk.space}` : 'Apps'">
+      <nav v-if="!win" class="dock" :aria-label="desk.space ? `Apps on ${desk.space}` : 'Apps'">
         <button v-for="a in dock" :key="a.key" type="button" class="app" :class="{ on: desk.top && place(desk.top.path).app.key === a.key }" :disabled="!usable(a)"
           :title="usable(a) ? a.label : `${desk.space} is offline`" @click="clickDock(a)" @auxclick.middle.prevent="a.many && usable(a) && open(pathOf(a), true)"
           @contextmenu.prevent="usable(a) && showMenu({ x: $event.clientX, y: $event.clientY, app: a })">
@@ -192,6 +202,13 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 
       <main ref="areaEl" class="area">
         <div class="back" @contextmenu.self.prevent="showMenu({ x: $event.clientX, y: $event.clientY })">
+          <div v-if="win && server" class="shortcuts">
+            <button type="button" title="Back to all your servers" @click="desk.space = ''"><img src="/icons/win/home.svg" width="46" height="46" alt="" draggable="false">Home</button>
+            <template v-if="server.caps.includes('files') && operator">
+            <button type="button" :disabled="!server.online" @click="open(`/files/${encodeURIComponent(server.name)}?path=/`)"><img src="/icons/win/pc.svg" width="46" height="46" alt="" draggable="false">This PC</button>
+            <button type="button" :disabled="!server.online" @click="open(`/files/${encodeURIComponent(server.name)}`)"><img src="/icons/win/folder.svg" width="46" height="46" alt="" draggable="false">Files</button>
+            </template>
+          </div>
           <section v-if="desk.space && server" class="info" :aria-label="server.name">
             <h2>{{ server.name }}</h2>
             <p class="muted">{{ server.info.os || 'Unknown system' }}</p>
@@ -212,7 +229,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
           <ul v-else-if="!desk.space" class="cards">
             <li v-for="s in store.list" :key="s.name">
               <button type="button" class="srv" :class="{ off: !s.online }" @click="desk.space = s.name">
-                <img src="/icons/flat-remix/network-server.svg" width="56" height="56" alt="" draggable="false">
+                <img :src="isWindows(s) ? '/icons/win/pc.svg' : '/icons/flat-remix/network-server.svg'" width="56" height="56" alt="" draggable="false">
                 <b>{{ s.name }}</b>
                 <span :style="{ color: !s.online ? 'var(--muted)' : problems(s).length ? 'var(--warn)' : 'var(--ok)' }">{{ !s.online ? 'Offline' : problems(s)[0] ?? 'Online' }}</span>
                 <span v-if="s.online" class="mono muted">{{ Math.round(s.info.cpu) }}% CPU · {{ Math.round(memPct(s.info.mem_used, s.info.mem_total) ?? 0) }}% memory</span>
@@ -221,11 +238,14 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
           </ul>
         </div>
 
-        <DeskWindow v-for="w in desk.list" v-show="!w.min && w.space === desk.space" :key="w.id" :ref="keep(w.id)" :win="w" :area="area" :active="desk.top?.id === w.id" :moving="moving"
+        <DeskWindow v-for="w in desk.list" v-show="!w.min && w.space === desk.space" :key="w.id" :ref="keep(w.id)" :win="w" :area="area" :active="desk.top?.id === w.id" :moving="moving" :windows="isWindowsName(w.space)"
           @moving="moving = $event" @preview="preview = $event" @close="askClose(w)" />
         <div v-if="preview" class="ghost" :class="preview" />
       </main>
     </div>
+
+    <WinTaskbar v-if="win && server" ref="taskbar" :server="server" :servers="store.list" :apps="dock" :count="(a) => windowsOf(a).length" :active="desk.top ? place(desk.top.path).app.key : ''" :usable="usable" :now="now" :user="auth.user?.username ?? ''" :dark="theme.theme === 'dark'"
+      @app="clickDock" @menu="(ev, a) => showMenu({ x: ev.clientX, y: ev.clientY, app: a })" @another="open(pathOf($event), true)" @screen="desk.space = $event" @open="open($event)" @theme="theme.toggle()" @pages="leaveDesk" @signout="signOut" />
 
     <div v-if="menu" ref="menuEl" class="menu" role="menu" :style="menu === 'apps' ? { left: '12px', top: '62px' } : { left: menu.x + 'px', top: menu.y + 'px' }" @keydown="menuKey">
       <template v-if="menu !== 'apps' && menu.app">
@@ -236,7 +256,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
       </template>
       <template v-else>
         <template v-if="menu !== 'apps'">
-          <button v-for="a in dock.filter(usable)" :key="a.key" type="button" role="menuitem" @click="open(pathOf(a))"><img :src="`/icons/flat-remix/${a.icon}.svg`" width="24" height="24" alt="">{{ a.label }}</button>
+          <button v-for="a in dock.filter(usable)" :key="a.key" type="button" role="menuitem" @click="open(pathOf(a))"><WinIcon v-if="win" :app="a.key" :size="24" /><img v-else :src="`/icons/flat-remix/${a.icon}.svg`" width="24" height="24" alt="">{{ a.label }}</button>
           <hr>
         </template>
         <div v-else class="lbl">{{ auth.user?.username }} · {{ auth.user?.role }}</div>
@@ -263,7 +283,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 
 <style scoped>
 .desk { position: relative; z-index: 0; height: 100vh; height: 100dvh; overflow: hidden; display: flex; flex-direction: column; }
-.panel { flex: none; position: relative; z-index: 2; display: flex; align-items: center; gap: 10px; height: 46px; margin: 8px 12px; padding: 0 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.panel { flex: none; position: relative; z-index: 4; display: flex; align-items: center; gap: 10px; height: 46px; margin: 8px 12px; padding: 0 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .start { display: inline-flex; align-items: center; gap: 9px; height: 38px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--accent); font-weight: 600; cursor: pointer; }
 .start span { color: var(--text); }
 .start:hover, .start[aria-expanded="true"] { background: var(--accent-soft); }
@@ -300,6 +320,12 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 .info dl > div { display: grid; grid-template-columns: 70px 1fr; align-items: center; }
 .info dt { color: var(--muted); }
 .info dd { margin: 0; }
+.shortcuts { position: absolute; left: 14px; top: 16px; display: flex; flex-direction: column; gap: 12px; }
+.shortcuts button { width: 84px; padding: 8px 2px; display: flex; flex-direction: column; align-items: center; gap: 5px; border: 0; border-radius: 4px; background: transparent; font-family: inherit; font-size: 12px; cursor: pointer; }
+.shortcuts button:hover:not(:disabled) { background: color-mix(in srgb, var(--panel) 45%, transparent); }
+.shortcuts button:disabled { opacity: .5; cursor: default; }
+.win11 { color: var(--text); }
+.win11 .info h2 { font: 600 26px var(--ui); }
 .cards { margin: 0; padding: 28px; list-style: none; display: flex; flex-wrap: wrap; gap: 16px; pointer-events: none; }
 .srv { pointer-events: auto; width: 210px; min-height: 160px; padding: 18px 12px; display: flex; flex-direction: column; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--panel) 85%, transparent); font-size: 12px; text-align: center; overflow-wrap: anywhere; cursor: pointer; }
 .srv b { font-size: 15px; }

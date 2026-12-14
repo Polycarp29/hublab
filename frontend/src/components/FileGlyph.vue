@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { winSkin } from '@/desk/skin'
 
 // Parrot OS's own icons (Flat Remix, GPL-3: see public/icons/flat-remix).
 const props = withDefaults(defineProps<{ name: string; dir?: boolean; special?: boolean; size?: number }>(), { size: 64 })
@@ -46,6 +47,7 @@ const byExt = new Map(files.flatMap(([icon, exts]) => exts.split(' ').map((x) =>
 
 const src = computed(() => {
   const n = props.name.toLowerCase()
+  if (props.dir && winSkin.value) return `/icons/win/${['desktop', 'documents', 'downloads', 'music', 'pictures', 'videos', 'home'].includes(n) ? n : n === 'this pc' ? 'pc' : /^[a-z]:$/.test(n) ? 'drive' : 'folder'}.svg`
   let icon = 'text-plain'
   if (props.dir) icon = folders[n] ?? 'folder'
   else if (props.special) icon = 'unknown'

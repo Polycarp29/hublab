@@ -8,6 +8,7 @@ import LhModal from '@/components/LhModal.vue'
 import LhPrompt from '@/components/LhPrompt.vue'
 import { api, ApiError } from '@/api/client'
 import { fmtSize } from '@/api/format'
+import { isWindowsName } from '@/desk/skin'
 import type { Task, TaskList } from '@/api/types'
 
 const props = defineProps<{ name: string }>()
@@ -18,8 +19,9 @@ const said = ref('')
 const query = ref('')
 const whose = ref<'can' | 'all'>('all')
 const sort = ref<'cpu' | 'mem' | 'name'>('cpu')
+const win = computed(() => isWindowsName(props.name))
 const SHOWN = 200
-const session = ['gnome-shell', 'gnome-session-b', 'gnome-session-i', 'Xorg', 'Xwayland', 'kwin_wayland', 'kwin_x11', 'plasmashell', 'gdm3', 'gdm-wayland-ses', 'sddm', 'lightdm', 'Xtigervnc', 'openbox']
+const session = ['explorer.exe', 'sihost.exe', 'gnome-shell', 'gnome-session-b', 'gnome-session-i', 'Xorg', 'Xwayland', 'kwin_wayland', 'kwin_x11', 'plasmashell', 'gdm3', 'gdm-wayland-ses', 'sddm', 'lightdm', 'Xtigervnc', 'openbox']
 
 const id = (t: Task) => `${t.pid}:${t.start}`
 const can = (t: Task) => !t.protected && (t.mine || !!list.value?.control.all)
@@ -100,7 +102,7 @@ onBeforeUnmount(() => clearInterval(timer))
 
   <p v-if="error" class="err" role="alert" style="margin: 0">{{ error }}<template v-if="list"> · showing the last list</template></p>
   <p v-if="said" class="ok" role="status">{{ said }}</p>
-  <ControlNote v-if="list" :control="list.control" :server="name" />
+  <ControlNote v-if="list" :windows="win" :control="list.control" :server="name" />
 
   <section v-if="list || !error" class="card" aria-label="Programs">
     <div class="bar-title" style="padding: 6px 8px 6px 16px">
@@ -112,7 +114,7 @@ onBeforeUnmount(() => clearInterval(timer))
     </div>
     <p v-if="!list" class="muted msg">Loading programs…</p>
     <p v-else-if="!rows.length" class="muted msg">No programs match.</p>
-    <div v-else style="overflow-x: auto">
+    <div v-else style="position: relative; overflow-x: auto">
       <table class="t" style="min-width: 560px">
         <thead>
           <tr>
@@ -120,7 +122,7 @@ onBeforeUnmount(() => clearInterval(timer))
             <th scope="col" style="width: 18%"><span>User</span></th>
             <th scope="col" class="r" style="width: 14%" :aria-sort="sort === 'cpu' ? 'descending' : 'none'"><button type="button" @click="sort = 'cpu'">CPU<LhIcon v-if="sort === 'cpu'" name="up" :size="12" style="transform: rotate(180deg)" /></button></th>
             <th scope="col" class="r" style="width: 16%" :aria-sort="sort === 'mem' ? 'descending' : 'none'"><button type="button" @click="sort = 'mem'">Memory<LhIcon v-if="sort === 'mem'" name="up" :size="12" style="transform: rotate(180deg)" /></button></th>
-            <th scope="col" style="width: 100px"><span class="sr-only">Action</span></th>
+            <th scope="col" :style="{ width: win ? '130px' : '100px' }"><span class="sr-only">Action</span></th>
           </tr>
         </thead>
         <tbody>
@@ -130,7 +132,7 @@ onBeforeUnmount(() => clearInterval(timer))
             <td class="mono r" :style="{ color: t.cpu >= 25 ? 'var(--warn)' : undefined }">{{ t.cpu.toFixed(1) }}%</td>
             <td class="mono r">{{ fmtSize(t.mem) }}</td>
             <td class="r">
-              <LhButton v-if="can(t)" size="sm" variant="danger" :aria-label="`End ${t.name}, number ${t.pid}`" @click="ask(t)">End</LhButton>
+              <LhButton v-if="can(t)" size="sm" variant="danger" :aria-label="`End ${t.name}, number ${t.pid}`" @click="ask(t)">{{ win ? 'End task' : 'End' }}</LhButton>
               <span v-else class="muted lock" :title="t.protected ? 'The server or labhub depends on it' : `Belongs to ${t.user}`"><LhIcon name="lock" :size="14" /><span class="sr-only">{{ t.protected ? 'Protected' : `Belongs to ${t.user}` }}</span></span>
             </td>
           </tr>
@@ -141,8 +143,8 @@ onBeforeUnmount(() => clearInterval(timer))
   </section>
 
   <LhModal v-if="asking" :title="force ? `Force ${asking.name} to end?` : `End ${asking.name}?`" :busy="busy" @close="asking = null">
-    <p style="margin: 0">It runs on <b>{{ name }}</b> as <b>{{ asking.user }}</b> (number {{ asking.pid }}). Unsaved work in it is lost.</p>
-    <p v-if="session.includes(asking.name)" class="warn">This runs the whole desktop on that computer's own screen. Ending it signs that person out and closes everything they have open.</p>
+    <p style="margin: 0">It runs on <b>{{ name }}</b><template v-if="asking.user"> as <b>{{ asking.user }}</b></template> (number {{ asking.pid }}). Unsaved work in it is lost.</p>
+    <p v-if="session.includes(asking.name)" class="warn">{{ win ? "This is part of the desktop on that computer's own screen. Ending it can leave its taskbar or whole screen blank." : "This runs the whole desktop on that computer's own screen. Ending it signs that person out and closes everything they have open." }}</p>
     <p v-else-if="!asking.mine" class="warn">This belongs to the system or another person. Ending the wrong one can stop things others rely on.</p>
     <p v-if="failed" class="err" role="alert" style="margin: 0">{{ failed }}</p>
     <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px">

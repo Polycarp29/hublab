@@ -3,14 +3,14 @@ import { ref } from 'vue'
 import type { Control } from '@/api/types'
 
 // Why some buttons are missing, and what to do about it.
-const props = defineProps<{ control: Control; server: string }>()
+const props = defineProps<{ control: Control; server: string; windows?: boolean }>()
 const open = ref(false)
 const command = () => `sudo ${props.control.agent} allow-control -user ${props.control.user}`
 </script>
 
 <template>
   <div v-if="!control.all" class="card note">
-    <p>On {{ server }}, labhub can only control what <b>{{ control.user }}</b> runs. <button type="button" class="link" :aria-expanded="open" @click="open = !open">Let it control everything</button></p>
+    <p>On {{ server }}, labhub can only control what <b>{{ control.user }}</b> runs. <template v-if="windows">To change that, remove it from labhub and add it again with full admin.</template><button v-else type="button" class="link" :aria-expanded="open" @click="open = !open">Let it control everything</button></p>
     <template v-if="open">
       <p class="muted">Run this once on {{ server }}, with an account that can use <span class="mono">sudo</span>. Every labhub operator allowed on its terminal could then end any program there and stop or restart its services.</p>
       <pre class="mono">{{ command() }}</pre>

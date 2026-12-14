@@ -10,6 +10,7 @@ import '@fontsource/jetbrains-mono/700.css'
 import '@xterm/xterm/css/xterm.css'
 import './styles/tokens.css'
 import './styles/base.css'
+import './styles/win11.css'
 
 import App from './App.vue'
 import { embedded, tell } from './desk/embed'

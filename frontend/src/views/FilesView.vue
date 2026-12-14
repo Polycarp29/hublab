@@ -7,6 +7,7 @@ import LhModal from '@/components/LhModal.vue'
 import LhIcon from '@/components/LhIcon.vue'
 import FileGlyph from '@/components/FileGlyph.vue'
 import { embedded } from '@/desk/embed'
+import { isWindowsName, windowsPath, winSkin } from '@/desk/skin'
 import FileViewer from '@/components/FileViewer.vue'
 import SyncTo from '@/components/SyncTo.vue'
 import FolderTree from '@/components/FolderTree.vue'
@@ -28,6 +29,12 @@ const wanted = computed(() => typeof route.query.path === 'string' ? route.query
 const choices = computed(() => store.list.filter((s) => s.caps.includes('files') && (s.online || s.name === name.value)))
 const join = (dir: string, n: string) => dir === '/' ? `/${n}` : `${dir}/${n}`
 const where = (path: string) => ({ name: 'files', params: { name: name.value }, query: path ? { path } : {} })
+
+// On Windows, / holds the drives.
+const win = computed(() => isWindowsName(name.value))
+const atDrives = computed(() => win.value && listing.value?.path === '/')
+const pretty = (p: string) => win.value ? windowsPath(p) : p
+const isHidden = (e: FileEntry) => e.hidden ?? (!win.value && e.name.startsWith('.'))
 
 // ---- listing ----
 
@@ -57,7 +64,7 @@ async function load() {
 
 const canSync = computed(() => store.list.find((s) => s.name === name.value)?.caps.includes('sync'))
 const online = computed(() => store.list.find((s) => s.name === name.value)?.online)
-const hiddenCount = computed(() => listing.value?.entries.filter((e) => e.name.startsWith('.')).length ?? 0)
+const hiddenCount = computed(() => listing.value?.entries.filter(isHidden).length ?? 0)
 // One line or icon on screen. In the details view an opened folder's contents follow it, one level deeper.
 interface Item { e: FileEntry; dir: string; path: string; depth: number }
 type SortKey = 'name' | 'size' | 'mtime'
@@ -73,7 +80,7 @@ function sorted(list: FileEntry[], filtered: boolean): FileEntry[] {
   const by = (a: FileEntry, b: FileEntry) => a.name.localeCompare(b.name, undefined, { numeric: true })
   const k = sortKey.value
   const dir = sortDown.value ? -1 : 1
-  return list.filter((e) => (showHidden.value || !e.name.startsWith('.')) && (!q || e.name.toLowerCase().includes(q)))
+  return list.filter((e) => (showHidden.value || !isHidden(e)) && (!q || e.name.toLowerCase().includes(q)))
     .sort((a, b) => Number(b.type === 'dir') - Number(a.type === 'dir') || dir * (k === 'name' ? by(a, b) : a[k] - b[k] || by(a, b)))
 }
 function sortBy(k: SortKey) {
@@ -111,7 +118,7 @@ function expand(path: string) {
 
 const crumbs = computed(() => {
   const parts = (listing.value?.path ?? wanted.value).split('/').filter(Boolean)
-  return [{ label: '/', path: '/' }, ...parts.map((p, i) => ({ label: p, path: '/' + parts.slice(0, i + 1).join('/') }))]
+  return [{ label: win.value ? 'This PC' : '/', path: '/' }, ...parts.map((p, i) => ({ label: p, path: '/' + parts.slice(0, i + 1).join('/') }))]
 })
 
 function pickServer(e: Event) {
@@ -136,7 +143,7 @@ async function loadHome() {
 const current = computed(() => listing.value?.path ?? wanted.value)
 const inside = (path: string, dir: string) => dir === '/' || path === dir || path.startsWith(dir + '/')
 // The tree starts at the home folder, or at / once you leave it.
-const treeRoot = computed(() => home.value && inside(current.value || home.value.path, home.value.path) ? home.value.path : '/')
+const treeRoot = computed(() => !win.value && home.value && inside(current.value || home.value.path, home.value.path) ? home.value.path : '/')
 
 const placeNames = ['Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos'] // in Dolphin's order
 const places = computed(() => {
@@ -148,12 +155,17 @@ const places = computed(() => {
 const serverNow = computed(() => store.list.find((s) => s.name === name.value))
 const mounts = computed(() => serverNow.value?.info.detail?.disks ?? [])
 const devices = computed(() => {
+  if (win.value) return [{ label: 'This PC', path: '/', pct: -1 }, ...mounts.value.map((k) => ({ label: `Disk (${k.path})`, path: '/' + k.path, pct: Math.round(k.used / (k.total || 1) * 100) }))]
   const list = mounts.value.map((k) => ({ label: k.path === '/' ? 'Root' : k.path.split('/').pop()!, path: k.path, pct: Math.round(k.used / (k.total || 1) * 100) }))
   return list.some((k) => k.path === '/') ? list : [{ label: 'Root', path: '/', pct: -1 }, ...list]
 })
+const driveList = computed(() => (listing.value?.entries ?? []).map((e) => {
+  const k = mounts.value.find((x) => x.path === e.name)
+  return { label: `Disk (${e.name})`, path: '/' + e.name, total: k?.total ?? 0, free: k ? k.total - k.used : 0, pct: k ? Math.round(k.used / (k.total || 1) * 100) : 0 }
+}))
 const others = computed(() => choices.value.filter((s) => s.online && s.name !== name.value))
 const freeHere = computed(() => {
-  const m = mounts.value.filter((k) => current.value && inside(current.value, k.path)).sort((a, b) => b.path.length - a.path.length)[0]
+  const m = mounts.value.filter((k) => current.value && inside(current.value, (win.value ? '/' : '') + k.path)).sort((a, b) => b.path.length - a.path.length)[0]
   return m ? `${fmtBytes(m.total - m.used)} free` : ''
 })
 const parent = computed(() => {
@@ -401,7 +413,7 @@ function picked(e: Event) {
 }
 function dropped(e: DragEvent) {
   dragging.value = false
-  if (!listing.value || !e.dataTransfer) return
+  if (!listing.value || atDrives.value || !e.dataTransfer) return
   const items = [...e.dataTransfer.items].filter((i) => i.kind === 'file')
   const files = items.filter((i) => !i.webkitGetAsEntry()?.isDirectory).map((i) => i.getAsFile()).filter((f): f is File => !!f)
   error.value = files.length < items.length ? "Folders can't be uploaded, only files. Tip: pack the folder into a .zip first." : ''
@@ -449,7 +461,7 @@ onBeforeRouteLeave(() => mayLeave() && (!active.value || window.confirm('Files a
 
     <LhModal v-if="form === 'delete' && target" :title="isFolder ? 'Delete this folder?' : 'Delete this file?'" :busy="busy" @close="closeForms">
       <p style="margin: 0"><b>{{ target.name }}</b> will be permanently deleted from <b>{{ name }}</b>. This can't be undone.</p>
-      <p class="mono muted" style="margin: 0; font-size: 12px">{{ join(targetDir, target.name) }}</p>
+      <p class="mono muted" style="margin: 0; font-size: 12px">{{ pretty(join(targetDir, target.name)) }}</p>
       <p v-if="isFolder" class="muted" style="margin: 0">Only an empty folder can be deleted.</p>
       <p v-if="formError" class="err" role="alert" style="margin: 0">{{ formError }}</p>
       <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px">
@@ -473,7 +485,7 @@ onBeforeRouteLeave(() => mayLeave() && (!active.value || window.confirm('Files a
     <section v-if="uploads.length" class="card" aria-label="Uploads" style="flex: none; max-height: 200px; overflow: auto">
       <div v-for="u in uploads" :key="u.id" class="up">
         <div style="flex: 1; min-width: 200px">
-          <div class="ell">{{ u.file.name }} <span class="muted">to {{ u.server }}:{{ u.dir }}</span></div>
+          <div class="ell">{{ u.file.name }} <span class="muted">to {{ u.server }}:{{ isWindowsName(u.server) ? windowsPath(u.dir) : u.dir }}</span></div>
           <progress v-if="u.state === 'sending'" :value="u.sent" :max="u.file.size || 1" :aria-label="`Uploading ${u.file.name}`" />
           <div class="muted" style="font-size: 12px" :class="{ err: u.state === 'failed' }" role="status">
             <template v-if="u.state === 'waiting'">Waiting · {{ fmtSize(u.file.size) }}</template>
@@ -490,7 +502,7 @@ onBeforeRouteLeave(() => mayLeave() && (!active.value || window.confirm('Files a
     </section>
 
     <div class="card dolphin">
-      <div class="titlebar" :title="current">{{ current || '…' }} — {{ name }}</div>
+      <div class="titlebar" :title="current">{{ current ? pretty(current) : '…' }} — {{ name }}</div>
       <div class="bar" role="toolbar" aria-label="Folder tools">
         <button type="button" class="tool" aria-label="Back" title="Back" @click="router.back()"><LhIcon name="chev" /></button>
         <button type="button" class="tool" aria-label="Forward" title="Forward" @click="router.forward()"><LhIcon name="chevr" /></button>
@@ -508,9 +520,9 @@ onBeforeRouteLeave(() => mayLeave() && (!active.value || window.confirm('Files a
         <button type="button" class="tool" :class="{ on: showFilter }" :aria-pressed="showFilter" aria-label="Filter" title="Filter" @click="toggleFilter"><LhIcon name="filter" :size="17" /></button>
         <button type="button" class="tool" aria-label="Refresh" title="Refresh" :disabled="loading" @click="reload(); treeRev++"><LhIcon name="sync" :size="16" /></button>
         <button type="button" class="tool" :class="{ on: showPanel }" :aria-pressed="showPanel" aria-label="Side panel" title="Side panel" @click="showPanel = !showPanel"><LhIcon name="panel" :size="17" /></button>
-        <LhButton v-if="listing && canSync" size="sm" icon="sync" :title="`Sync ${syncWhat.path} to another server`" @click="sending = { ...syncWhat, mode: 'sync' }">Sync</LhButton>
-        <LhButton size="sm" icon="plus" :disabled="!listing" @click="openForm('folder')">New folder</LhButton>
-        <LhButton size="sm" variant="primary" icon="upload" :disabled="!listing" @click="picker?.click()">Upload</LhButton>
+        <LhButton v-if="listing && canSync && !(atDrives && !chosen)" size="sm" icon="sync" :title="`Sync ${syncWhat.path} to another server`" @click="sending = { ...syncWhat, mode: 'sync' }">Sync</LhButton>
+        <LhButton size="sm" icon="plus" :disabled="!listing || atDrives" @click="openForm('folder')">New folder</LhButton>
+        <LhButton size="sm" variant="primary" icon="upload" :disabled="!listing || atDrives" @click="picker?.click()">Upload</LhButton>
         <input ref="picker" type="file" multiple hidden @change="picked">
       </div>
       <div v-if="showFilter" class="filter"><label for="ffilter">Filter</label><input id="ffilter" ref="filterEl" v-model="filter" class="field" autocomplete="off" spellcheck="false" @keydown.escape="toggleFilter"></div>
@@ -527,11 +539,11 @@ onBeforeRouteLeave(() => mayLeave() && (!active.value || window.confirm('Files a
           </template>
           <h2 class="lbl">Devices</h2>
           <RouterLink v-for="p in devices" :key="p.path" :to="where(p.path)" class="place" :class="{ on: current === p.path }" :aria-current-value="current === p.path ? 'page' : 'false'" :title="p.path">
-            <img src="/icons/flat-remix/drive-harddisk.svg" width="22" height="22" alt=""><span style="flex: 1; min-width: 0">{{ p.label }}<span v-if="p.pct >= 0" class="use"><span :style="{ width: p.pct + '%', background: p.pct >= 90 ? 'var(--warn)' : 'var(--s1)' }" /></span></span>
+            <img :src="winSkin ? `/icons/win/${p.path === '/' ? 'pc' : 'drive'}.svg` : '/icons/flat-remix/drive-harddisk.svg'" width="22" height="22" alt=""><span style="flex: 1; min-width: 0">{{ p.label }}<span v-if="p.pct >= 0" class="use"><span :style="{ width: p.pct + '%', background: p.pct >= 90 ? 'var(--warn)' : 'var(--s1)' }" /></span></span>
             <span v-if="p.pct >= 0" class="mono muted" style="font-size: 11px">{{ p.pct }}%</span>
           </RouterLink>
           <h2 class="lbl">Folders</h2>
-          <ul class="tree"><FolderTree :key="name + treeRoot" :server="name" :path="treeRoot" :label="treeRoot === '/' ? '/' : 'Home'" :current="current" :hidden="showHidden" :rev="treeRev" /></ul>
+          <ul class="tree"><FolderTree :key="name + treeRoot" :server="name" :path="treeRoot" :label="win ? 'This PC' : treeRoot === '/' ? '/' : 'Home'" :current="current" :hidden="showHidden" :rev="treeRev" /></ul>
         </aside>
 
         <div class="main drop" :class="{ dragging }" @dragover.prevent="dragging = true" @dragleave.self="dragging = false" @drop.prevent="dropped"
@@ -540,8 +552,18 @@ onBeforeRouteLeave(() => mayLeave() && (!active.value || window.confirm('Files a
           <p v-if="!listing" class="muted msg">{{ error ? '' : 'Loading…' }}</p>
           <p v-else-if="!rows.length" class="muted msg">{{ filter ? 'Nothing matches the filter.' : hiddenCount ? 'Only hidden files here.' : 'This folder is empty. Drop files here to upload them.' }}</p>
 
+          <div v-else-if="atDrives" class="pc">
+            <template v-if="places.length">
+              <h2>Folders</h2>
+              <div class="pcs"><RouterLink v-for="p in places" :key="p.path" :to="where(p.path)" aria-current-value="false"><FileGlyph dir :name="p.label" :size="40" /><span>{{ p.label }}</span></RouterLink></div>
+            </template>
+            <h2>Devices and drives</h2>
+            <div class="pcs wide"><RouterLink v-for="d in driveList" :key="d.path" :to="where(d.path)" aria-current-value="false">
+              <img src="/icons/win/drive.svg" width="48" height="48" alt=""><span>{{ d.label }}<template v-if="d.total"><span class="cap"><span :style="{ width: d.pct + '%', background: d.pct >= 90 ? 'var(--danger)' : 'var(--s1)' }" /></span><small class="muted">{{ fmtBytes(d.free) }} free of {{ fmtBytes(d.total) }}</small></template></span>
+            </RouterLink></div>
+          </div>
           <ul v-else-if="view !== 'details'" class="icons" :class="view">
-            <li v-for="it in items" :key="it.path" class="cell" :class="{ faint: it.e.name.startsWith('.'), sel: selected === it.path }">
+            <li v-for="it in items" :key="it.path" class="cell" :class="{ faint: isHidden(it.e), sel: selected === it.path }">
               <component :is="it.e.type === 'dir' ? 'a' : 'button'" class="item" :href="it.e.type === 'dir' ? router.resolve(where(it.path)).href : undefined" :type="it.e.type === 'dir' ? undefined : 'button'"
                 :title="tip(it.e)" @click="clickItem($event, it)" @dblclick="openItem(it)" @contextmenu.prevent="openMenu($event, it)">
                 <span class="pic"><FileGlyph :dir="it.e.type === 'dir'" :name="it.e.name" :special="it.e.type === 'other'" :size="view === 'icons' ? 64 : 22" /><span v-if="it.e.link" class="lnk"><LhIcon name="expand" :size="view === 'icons' ? 11 : 8" /></span></span>
@@ -561,7 +583,7 @@ onBeforeRouteLeave(() => mayLeave() && (!active.value || window.confirm('Files a
               </tr>
             </thead>
             <tbody>
-              <tr v-for="it in items" :key="it.path" :class="{ sel: selected === it.path, faint: it.e.name.startsWith('.') }" @contextmenu.prevent="openMenu($event, it)" @click="selected = it.path" @dblclick="openItem(it)">
+              <tr v-for="it in items" :key="it.path" :class="{ sel: selected === it.path, faint: isHidden(it.e) }" @contextmenu.prevent="openMenu($event, it)" @click="selected = it.path" @dblclick="openItem(it)">
                 <th scope="row" class="name">
                   <div :style="{ paddingLeft: it.depth * 22 + 'px' }">
                     <button v-if="it.e.type === 'dir' && !it.e.link" type="button" class="tw" :aria-expanded="!!inner[it.path]" :aria-label="`${inner[it.path] ? 'Close' : 'Open'} ${it.e.name}`" @click.stop="expand(it.path)" @dblclick.stop><LhIcon name="chevr" :size="13" :style="{ transform: inner[it.path] ? 'rotate(90deg)' : undefined }" /></button>
@@ -631,6 +653,16 @@ a.crumb:hover { background: var(--accent-soft); }
 .use { display: block; height: 3px; margin-top: 2px; background: var(--line); }
 .use span { display: block; height: 100%; }
 .tree { margin: 0; padding: 0; }
+.pc { padding: 18px 22px; }
+.pc h2 { margin: 0 0 8px; font-size: 13px; }
+.pcs + h2 { margin-top: 20px; }
+.pcs { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 4px; }
+.pcs.wide { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+.pcs a { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 4px; color: var(--text); text-decoration: none; font-size: 13px; }
+.pcs a:hover { background: var(--hover); }
+.pcs a > span { flex: 1; min-width: 0; }
+.pcs .cap { display: block; height: 12px; margin: 4px 0; background: var(--line); }
+.pcs .cap > span { display: block; height: 100%; }
 .main { flex: 1; min-width: 0; overflow: auto; background: var(--surface); }
 .icons { margin: 0; padding: 12px; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 4px; align-items: start; }
 .icons.compact { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1px 8px; }

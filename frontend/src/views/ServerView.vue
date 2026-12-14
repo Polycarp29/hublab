@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
+import LhModal from '@/components/LhModal.vue'
 import LhIcon from '@/components/LhIcon.vue'
 import LhButton from '@/components/LhButton.vue'
 import LhStatus from '@/components/LhStatus.vue'
+import WinMonitor from '@/components/WinMonitor.vue'
+import { isWindows, winSkin } from '@/desk/skin'
 import ServerStats from '@/components/ServerStats.vue'
 import { useServersStore } from '@/stores/servers'
 import { useAuthStore } from '@/stores/auth'
@@ -31,6 +34,12 @@ async function removeServer() {
     removing.value = false
     confirming.value = false
   }
+}
+
+const updating = ref(false)
+async function updateAgent() {
+  updating.value = false
+  try { await api.updateAgent(props.name) } catch (e) { error.value = e instanceof Error ? e.message : 'Could not update the agent' }
 }
 
 // Power on (Wake-on-LAN). The machine never confirms, so we wait for its agent to connect.
@@ -111,6 +120,8 @@ watch(() => props.name, () => {
 timer = setInterval(load, 10000)
 onBeforeUnmount(() => { if (timer) clearInterval(timer); resetWake() })
 
+const has = (f: string) => !server.value?.info.features || server.value.info.features.includes(f)
+const full = computed(() => server.value?.info.user === 'root' || (!!server.value && isWindows(server.value) && server.value.info.user === 'SYSTEM'))
 const mem = computed(() => server.value ? memPct(server.value.info.mem_used, server.value.info.mem_total) : null)
 const status = computed(() => server.value ? serverStatus(server.value) : null)
 </script>
@@ -129,7 +140,7 @@ const status = computed(() => server.value ? serverStatus(server.value) : null)
   <template v-else-if="server">
     <header class="head">
       <div style="display: flex; align-items: center; gap: 16px">
-        <span class="badge"><LhIcon name="server" :size="26" /></span>
+        <span v-if="!winSkin" class="badge"><LhIcon name="server" :size="26" /></span>
         <div>
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
             <h1 style="font-size: 28px">{{ server.name }}</h1>
@@ -148,7 +159,9 @@ const status = computed(() => server.value ? serverStatus(server.value) : null)
           :disabled="waking === 'sending' || waking === 'waiting'" @click="powerOn">{{ waking === 'sending' || waking === 'waiting' ? 'Powering on…' : 'Power on' }}</LhButton>
         <LhButton v-if="isOwner && !server.online && !server.wake_macs.length" icon="power" @click="editMac">Set up power on</LhButton>
         <LhButton v-if="canShell && server.online && server.caps.includes('files')" icon="folder" :to="`/files/${encodeURIComponent(server.name)}`">Files</LhButton>
-        <LhButton v-if="canShell && server.online && server.caps.includes('desktop')" icon="monitor" :to="`/desktop/${encodeURIComponent(server.name)}`">Desktop</LhButton>
+        <LhButton v-if="canShell && server.online && server.caps.includes('shell') && has('containers')" icon="archive" :to="`/servers/${encodeURIComponent(server.name)}/containers`">Containers</LhButton>
+        <LhButton v-if="canShell && server.online && server.caps.includes('desktop') && has('desktop')" icon="monitor" :to="`/desktop/${encodeURIComponent(server.name)}`">Desktop</LhButton>
+        <LhButton v-if="!winSkin && isWindows(server) && server.online" icon="shield" :to="`/servers/${encodeURIComponent(server.name)}/health`">Health</LhButton>
         <LhButton v-if="isOwner && !confirming" variant="danger" icon="x" @click="confirming = true">Remove</LhButton>
       </div>
     </header>
@@ -180,9 +193,14 @@ const status = computed(() => server.value ? serverStatus(server.value) : null)
       </div>
     </div>
 
+    <LhModal v-if="updating" title="Update the agent now?" @close="updating = false">
+      <p style="margin: 0">Terminals and the remote desktop on {{ server.name }} will be closed, and what runs in them ends.</p>
+      <div style="display: flex; justify-content: flex-end; gap: 8px"><LhButton autofocus @click="updating = false">Cancel</LhButton><LhButton variant="primary" @click="updateAgent">Update</LhButton></div>
+    </LhModal>
     <p v-if="error" class="err" role="alert">{{ error }}</p>
 
-    <ServerStats :server="server" />
+    <WinMonitor v-if="winSkin && server.online" :server="server" />
+    <ServerStats v-else :server="server" />
 
     <div class="grid">
       <section class="card" aria-labelledby="sys">
@@ -193,6 +211,9 @@ const status = computed(() => server.value ? serverStatus(server.value) : null)
           <div class="kv"><dt>Architecture</dt><dd>{{ server.info.arch || '—' }}</dd></div>
           <div class="kv"><dt>Memory</dt><dd>{{ fmtBytes(server.info.mem_used) }} of {{ fmtBytes(server.info.mem_total) }}<template v-if="mem != null"> · {{ Math.round(mem) }}%</template></dd></div>
           <div class="kv"><dt>MAC address</dt><dd><span class="mono">{{ server.wake_macs.join(', ') || '—' }}</span> <a v-if="isOwner" href="#" style="margin-left: 8px" @click.prevent="editMac">Edit</a></dd></div>
+          <div v-if="server.info.user" class="kv"><dt>Labhub's access</dt><dd :style="{ color: full ? 'var(--warn)' : undefined }">{{ full ? `Full admin (${server.info.user})` : `Limited to the user ${server.info.user}` }}</dd></div>
+          <div class="kv"><dt>Agent</dt><dd>{{ server.agent_update === 'manual' ? 'Old: install it again to bring it up to date' : server.agent_update === 'waiting' ? 'Updates when nothing is running' : server.info.build ? 'Up to date' : server.info.version }}
+            <a v-if="isOwner && server.agent_update === 'waiting'" href="#" style="margin-left: 8px" @click.prevent="updating = true">Update now</a></dd></div>
           <div class="kv"><dt>Last seen</dt><dd>{{ fmtAgo(server.last_seen) }}</dd></div>
           <div class="kv"><dt>Allowed</dt><dd>{{ server.caps.length ? server.caps.join(', ') : 'nothing' }}</dd></div>
         </dl>

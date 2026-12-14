@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -33,12 +35,6 @@ import (
 const (
 	helperPath  = "/usr/local/sbin/labhub-helper"
 	sudoersPath = "/etc/sudoers.d/labhub-control"
-)
-
-var (
-	errProtected = errors.New("labhub won't touch this: the server or labhub itself depends on it")
-	errNotMine   = errors.New("this belongs to another user, and labhub isn't allowed to control it on this server")
-	errChanged   = errors.New("that program has already ended")
 )
 
 // ---- what is running ----
@@ -276,7 +272,7 @@ var helperOK struct {
 // control says what this agent may do.
 func control() proto.Control {
 	c := proto.Control{User: userName(uint32(os.Getuid())), All: os.Getuid() == 0}
-	c.Agent, _ = os.Executable()
+	c.Agent = installedPath()
 	if c.All {
 		return c
 	}
@@ -335,6 +331,20 @@ func controlMain(args []string) {
 		}
 		if gone {
 			fmt.Println("gone")
+		}
+	case len(args) == 3 && args[0] == "container":
+		dargs, err := containerArgs(args[1], args[2])
+		if err != nil {
+			fail(err)
+		}
+		out, err := runEngine(95*time.Second, dargs...)
+		if err != nil {
+			fail(err)
+		}
+		fmt.Print(out)
+	case len(args) == 2 && args[0] == "clean":
+		if err := cleanSystem(args[1]); err != nil {
+			fail(err)
 		}
 	case len(args) == 3 && args[0] == "service":
 		if err := unitAllowed(args[2], args[1]); err != nil {

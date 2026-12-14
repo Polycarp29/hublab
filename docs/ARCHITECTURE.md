@@ -232,6 +232,14 @@ CPU, memory and network keep one hour of history. The full service list is
 fetched on request (`GET /api/v1/servers/{name}/services`). Agents too old to
 send this still work; the web app says what is missing.
 
+`Detail.Health` (agent `health.go`) is what changes more slowly. Every 30 s:
+power and battery, who is signed in, failed sign-ins of the last day, listening
+ports, graphics cards, read-only disks, the delay to the router, Wi-Fi signal
+and kernel pressure. Every 30 min: waiting updates and, if the agent is root and
+smartmontools is installed, disk health. It is gathered aside, so a slow command
+never delays the measurements; -1 means not known. What each container uses is
+fetched on request (`GET /api/v1/servers/{name}/containers/stats`).
+
 ## 3.12 Desktop
 
 On screens at least 1000 px wide, home is `/desk`: icons, windows and a
@@ -255,6 +263,152 @@ only, which accepts just checked requests. `allow-control -off` undoes it.
 A program is identified by its number and start time, since Linux reuses
 numbers. Programs and services that labhub or the server depends on are
 refused (`cmd/labhub-agent/control.go`). Everything is in the audit log.
+
+## 3.14 Looking after itself
+
+- **Addresses** (`internal/reach`): the hub works out its current addresses and
+  tells its agents when they change. `-public-url` addresses go first, except
+  private ones the computer doesn't have at the moment.
+- **Terminals** outlive the connection: the agent keeps them for 12 hours
+  unwatched, with the last 256 KB of output to show again. They belong to the
+  person who opened them, and end when the agent restarts.
+- **Agent updates**: agents compare their program's SHA-256 with the hub's and
+  replace themselves when nothing is running. The newer program is kept in
+  `~/.local/share/labhub-agent`; the installed one starts it, and goes back to
+  itself after three starts that didn't connect.
+- **Alerts** (`internal/alerts`): offline servers, full disks, memory, heat,
+  failed services and syncs. `-notify-url` also posts them somewhere as text.
+- **HTTPS** (`internal/certs`): on port 8443, with a certificate signed by an
+  authority the hub makes for itself. Name constraints limit it to private
+  addresses and home-network names. Agents learn it when they connect and then
+  prefer `wss://`, falling back to `ws://`. Plain HTTP stays available.
+- **Containers**: through the server's `docker` or `podman`.
+
+## 3.15 DevOps
+
+- **Run** (`internal/runner`): scripts on one server or several, by hand or on
+  a schedule. They run as the agent's user and go on if the hub goes away. The
+  last 256 KB of output and 50 runs per server are kept.
+- **Deploy**: a generated script (`runner/deploy.go`) fetches a git project,
+  fast-forwards, builds and starts it, checks an address, and goes back to the
+  previous commit if that fails. It refuses rather than lose changed files or
+  unpushed commits. Automatic deploys look every 5 minutes.
+- **Uptime** (`internal/uptime`): HTTP(S) and TCP checks from the hub; two
+  failures in a row count as down.
+- **History**: five-minute averages of each server, kept for 95 days.
+
+Jobs need the operator role and the server's `shell` capability.
+
+## 3.16 Deployed apps
+
+A project whose code comes from a folder (on any server, such as a laptop) or a
+git address is an *app*: labhub keeps it itself, in `~/.labhub/apps/ID` of the
+target's agent user (mode 0700, closed to the file browser).
+
+- `releases/RUN-COMMIT`: the code of the last five versions, without git history.
+- `current`: a symlink to the live one, switched only once it works.
+- `env/RUN.env` (0600): the app's settings, linked as `.env` in the release.
+- `shared/`: folders kept between versions, linked into each release. Writable
+  bind mounts that hold only data are found with `docker compose config`.
+
+Folder sources are sent as `git archive` (committed files only) through the
+hub. Settings are stored in `jobs.env`, AES-256-GCM encrypted with
+`<data>/secrets.key`, which database backups don't include: keep a copy of it.
+Their values are masked in output. The Docker project name is fixed per app.
+
+## 3.17 Windows computers
+
+The same agent, built for Windows (`*_windows.go`; what only Linux does is in
+files tagged `linux`, and `platform_*.go` holds what differs). It reports
+`Info.Platform = "windows"`. Windows 10 1809, Server 2019 or newer.
+
+- **Installing**: `install.ps1` puts it in `Program Files\labhub`, enrolls it
+  and makes it a service: as SYSTEM with full admin, or else as the virtual
+  account `NT SERVICE\labhub-agent`. The secret is in `data`, which only
+  administrators and the agent may open.
+- **Updating**: the service (`service_windows.go`) starts the agent and minds it.
+  To update, the agent saves the new program in `data` and ends with code 42;
+  the service then starts that one, or goes back to the installed one if it
+  doesn't manage to connect three times running.
+- **Paths**: drives are folders in `/`, so `C:\Users` is `/C:/Users` for the hub
+  and web app. Names Windows would read differently are refused.
+- **Terminals** are PowerShell in a pseudo console (ConPTY). Ending a program is
+  always at once: Windows has no polite way that works from a service.
+- **Not there yet**: remote desktop, containers, storage clean-up, run and
+  deploy. The hub answers that labhub can't do this on Windows yet.
+- **Demo**: `POST /api/v1/demo` (owner; a button on Add server) adds `demo-pc`, a
+  make-believe one that lives in the hub's memory (`internal/demo`) and talks to
+  it as an agent would. Removing the server ends it.
+- **Its screen** looks like Windows 11 (`desk/Win*.vue`, `styles/win11.css`,
+  `desk/skin.ts`); plain pages keep labhub's look.
+
+## 3.18 Phones and the network
+
+An Android app (`android/`, plain Java without libraries; `scripts/android.sh`
+builds it with the SDK's own tools) reports how safe a phone is, about every
+15 minutes. Phones aren't servers: labhub can't control them. They are in the
+`phones` table, shown on the Phones page, and judged by `internal/phones`
+(`Findings`); dangers become alerts.
+
+- **Adding**: `POST /api/v1/phones/pair` (owner) makes a one-time code, shown as
+  a QR code for `/phone#...` (no sign-in), where the phone gets the app and a
+  `labhub://join` link. The app asks first, saying what it shares.
+- **Encrypted only**: the link holds the SHA-256 of the hub's own certificate
+  authority. The app fetches that authority, checks it against the hash, and
+  from then on trusts nothing else. Over plain HTTP the page itself could be
+  tampered with on a hostile network, so add phones on one you trust.
+- **What it sends**: `Report.java`. Of apps, only those from outside an app store
+  or that can see the whole screen.
+- **Open ports**: `POST /api/v1/phones/{id}/ports` (owner) connects to some
+  well-known ports, only on the private address a phone reported from in the
+  last 5 minutes. There is no way to aim it at anything else.
+- **The router** (`internal/phones/router.go`): the hub reads its own computer's
+  ARP record of the router, and warns if its hardware address changes on the
+  same network. It sends nothing and looks at no other device.
+- **Its files** (`internal/phones/files.go`, `ShareService.java`): without adb. The
+  person presses Share in the app and gives it Android's all-files access. While
+  sharing, the app asks the hub for jobs (`POST /api/v1/phone/files/wait`, held
+  up to 25 s), so nothing connects to the phone. Owners only; shared storage
+  only, checked at both ends. It shows a notification and stops after an hour
+  without use. In the API such a phone is the device `phone-ID` of the App lab's
+  file routes.
+- **Its photos, videos and music**: the app reads Android's own gallery
+  (`media` job) and makes small pictures (`thumb` job, also how HEIC photos are
+  shown). Files are viewed in parts (`view=1` with Range), so videos can be
+  skipped through. The page (`PhonesView.vue`, `src/phone/`) draws the phone,
+  and opens each of these from it.
+- **While the phone is locked**: "Until I stop it" runs a foreground service of
+  the kind specialUse, exempt from battery optimisation (the app asks), that is
+  started again after it is ended. Some makers close apps anyway.
+- **What is kept** (`internal/phones/cache.go`, `phones/ID` in the data folder,
+  not encrypted): the list of the gallery, its small pictures, and photos that
+  were opened (up to 15 MB each), at most 300 MB a phone, the longest unseen
+  going first. It shows when the phone can't be reached. Removing a phone
+  deletes it.
+- **Signing key**: `android.keystore` in the data folder. Keep a copy: without it
+  phones won't accept updates to the app.
+
+## 3.19 App lab
+
+For developing Android apps (`internal/lab`, `LabView.vue`, owners only): the
+screen, apps and traffic, threats, processes, logs and files of one device on
+one page. Everything goes through `adb` on the hub's own computer, so it works
+only with devices whose owner turned debugging on and allowed this computer.
+
+- **Connecting**: by cable, over Wi-Fi (`adb pair`, then `adb connect`; private
+  addresses only), or an emulator of the hub's computer.
+- **Measuring** (`watch.go`): one shell script every few seconds, only while the
+  page is open. CPU from `/proc/*/stat`, traffic per app from `dumpsys
+  netstats`, connections from `/proc/net/tcp*`, matched to apps by user id.
+- **Threats**: connections are compared with Spamhaus DROP and Feodo Tracker;
+  apps and files with the stalkerware indicators of Echap (CC-BY), by id,
+  SHA-256 and addresses inside the app. Also: programs disguised as pictures,
+  and apps from outside a store with much power. The lists are downloaded once
+  a day to `threats/` in the data folder; nothing is sent. Bad ones become alerts.
+  Names of websites aren't seen, only addresses, and no list knows everything.
+- **Files**: shared storage (`/sdcard`) only, to and from the browser or any
+  server with the files capability. Arrive whole or not at all.
+- **Apps**: `adb install -r` from a server's file or the browser.
 
 ## 3.7 Power on (Wake-on-LAN)
 

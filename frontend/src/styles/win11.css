@@ -1,0 +1,59 @@
+/* The look of a Windows computer's screen: Windows 11's. On <html> in a window,
+   or on the part of the desktop that shows such a computer. */
+.th-dark.win11, .th-dark .win11 {
+  --bg:#202020; --surface:#272727; --raised:#2C2C2C; --bar:#202020; --panel:#1C1F24; --line:#3B3B3B; --line2:#505050; --hover:#333333;
+  --text:#FFFFFF; --muted:#C2C2C2; --primary:#4CC2FF; --on-primary:#00131F; --accent:#4CC2FF; --accent-soft:#3A3A3A;
+  --ok:#6CCB5F; --ok-soft:#26362A; --warn:#F7C948; --warn-soft:#3A3320; --danger:#FF99A4; --danger-line:#505050; --info:#B4A0FF; --s1:#4CC2FF; --s2:#F7C948;
+  --p-at:#F7C948; --p-host:#4CC2FF; --p-line:#C2C2C2;
+}
+.th-light.win11, .th-light .win11 {
+  --bg:#F3F3F3; --surface:#FCFCFC; --raised:#FFFFFF; --bar:#F3F3F3; --panel:#EAF0F6; --line:#E0E0E0; --line2:#C6C6C6; --hover:#EDEDED;
+  --text:#1A1A1A; --muted:#5A5A5A; --primary:#005FB8; --on-primary:#FFFFFF; --accent:#005FB8; --accent-soft:#E2E2E2;
+  --ok:#0F6B0F; --ok-soft:#E1F2E1; --warn:#8A5000; --warn-soft:#FFF1DC; --danger:#B3261E; --danger-line:#C6C6C6; --info:#6B4FBB; --s1:#005FB8; --s2:#8A5000;
+  --p-at:#8A5000; --p-host:#005FB8; --p-line:#5A5A5A;
+}
+.win11 { --ui:'Segoe UI Variable','Segoe UI','Open Sans',Inter,system-ui,sans-serif; --scroll:color-mix(in srgb,var(--muted) 55%,transparent); font-family:var(--ui); }
+html.win11 body { font-family:var(--ui); }
+html.win11 :is(h1,.disp) { font-family:var(--ui); font-weight:600; }
+html.win11 :is(.btn,.field) { font-family:var(--ui); border-radius:4px; border-color:var(--line2); font-weight:400; }
+html.win11 .btn-p { border-color:var(--primary); }
+html.win11 .bar-title { font:600 14px var(--ui); background:transparent; }
+html.win11 .lbl { font-weight:400; }
+html.win11 .seg { background:transparent; border:0; padding:0; gap:4px; }
+html.win11 .seg .btn { border-color:transparent; }
+html.win11 .seg .btn:is([aria-pressed="true"],[aria-selected="true"]) { background:var(--accent-soft); border-color:transparent; color:var(--text); }
+html.win11 .t .mono, html.win11 .t.mono, html.win11 .facts dd { font-family:var(--ui); }
+html.win11 ::-webkit-scrollbar-thumb:is(:hover,:active) { background:var(--muted) content-box; }
+/* Files */
+html.win11 .app.fit .content { padding:0 !important; gap:0; }
+html.win11 .dolphin { border:0; border-radius:0; }
+html.win11 .dolphin .titlebar { display:none; }
+html.win11 .dolphin .bar { padding:7px 10px; background:var(--surface); }
+html.win11 .dolphin :is(.bar,.form) .btn { border-color:transparent; }
+html.win11 .dolphin .tool { border-color:transparent; border-radius:4px; }
+html.win11 .dolphin .tool:hover:not(:disabled) { background:var(--hover); }
+html.win11 .dolphin .tool.on { background:var(--accent-soft); }
+html.win11 .dolphin .crumbs { background:var(--raised); border-color:var(--line); border-radius:4px; }
+html.win11 .dolphin .side { background:var(--surface); padding:8px; }
+html.win11 .dolphin .side h2 { padding:14px 10px 4px; font-size:12px; }
+html.win11 .dolphin .place { min-height:34px; border-radius:4px; }
+html.win11 .dolphin .place.on, html.win11 .dolphin .cell.sel .item { border-color:transparent; }
+html.win11 .dolphin .node.on a { color:var(--text); }
+html.win11 .dolphin .details thead th, html.win11 .dolphin .details thead button { background:var(--surface); font-family:var(--ui); }
+html.win11 .dolphin .details tbody tr:nth-child(even):not(:hover,.sel) > * { background:transparent; }
+html.win11 .dolphin .foot { background:var(--surface); }
+html.win11 .menu { border-radius:8px; padding:4px; }
+html.win11 .menu :is(a,button) { min-height:36px; font-size:13px; }
+html.win11 .menu .danger { color:var(--text); }
+/* Terminal */
+html.win11 .content > .term { max-height:none; border:0; border-radius:0; background:#0C0C0C; }
+html.win11 .content > .term .tabs { background:var(--bar); border:0; padding:6px 8px 0; }
+html.win11 .content > .term .tab { border-radius:8px 8px 0 0; }
+html.win11 .content > .term .tab.on { background:#0C0C0C; }
+html.win11 .content > .term .tab-btn { font:400 12px var(--ui); color:var(--muted); min-width:150px; min-height:36px; }
+html.win11 .content > .term .tab.on :is(.tab-btn,.x) { color:#FFFFFF; }
+html.win11 .content > .term .x { min-height:36px; color:var(--muted); }
+html.win11 .content > .term .status { display:none; }
+html.win11 .lh-term { background:#0C0C0C; }
+html.win11 .app .content > .crumbs { display:none; }
+.th-light .win11 .bell .n { color:#FFFFFF; }

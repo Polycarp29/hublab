@@ -9,12 +9,14 @@ import LhPrompt from '@/components/LhPrompt.vue'
 import LhStatus from '@/components/LhStatus.vue'
 import { api } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
+import { isWindowsName } from '@/desk/skin'
 import type { Control, Service } from '@/api/types'
 
 const props = defineProps<{ name: string }>()
 const route = useRoute()
 const router = useRouter()
 
+const win = computed(() => isWindowsName(props.name))
 const list = ref<Service[] | null>(null)
 const error = ref('')
 const query = ref('')
@@ -34,7 +36,7 @@ const rows = computed(() => {
   const q = query.value.trim().toLowerCase()
   return (list.value ?? []).filter(filter.value.is)
     .filter((s) => !q || s.name.toLowerCase().includes(q) || s.desc.toLowerCase().includes(q))
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => win.value ? (a.desc || a.name).localeCompare(b.desc || b.name) : a.name.localeCompare(b.name))
 })
 
 function chip(s: Service): { state: 'online' | 'warn' | 'offline'; label: string } {
@@ -70,9 +72,11 @@ async function loadControl() {
   } catch { /* an older agent, or a server whose terminal is off: no buttons */ }
 }
 // As the agent has it: it refuses these in any case.
-const untouchable = (s: Service) => /^(labhub-|systemd-|dbus|polkit|user@|user-runtime-dir@|init)/.test(s.name)
+const vital = ['labhub-agent', 'rpcss', 'rpceptmapper', 'dcomlaunch', 'lsm', 'samss', 'plugplay', 'power', 'profsvc', 'eventlog', 'brokerinfrastructure', 'systemeventsbroker', 'schedule', 'cryptsvc', 'keyiso', 'vaultsvc', 'dhcp', 'dnscache', 'nsi', 'netprofm', 'nlasvc', 'wlansvc', 'dot3svc', 'bfe', 'mpssvc', 'tailscale']
+const untouchable = (s: Service) => win.value ? s.sub === 'running' && vital.includes(s.name.toLowerCase()) || s.start === 'disabled' : /^(labhub-|systemd-|dbus|polkit|user@|user-runtime-dir@|init)/.test(s.name)
 const noStop = (s: Service) => ['ssh', 'sshd', 'NetworkManager', 'networking', 'wpa_supplicant', 'tailscaled', 'netplan-wpa', 'wicked'].includes(s.name)
 const can = (s: Service) => !!control.value && !untouchable(s) && (s.user || control.value.all)
+const startWords: Record<string, string> = { auto: 'Automatic', manual: 'Manual', disabled: 'Disabled' }
 const key = (s: Service) => `${s.name} ${s.user}`
 const busy = ref('') // key of the service being changed
 const said = ref<{ text: string; bad: boolean } | null>(null)
@@ -112,7 +116,7 @@ onBeforeUnmount(() => clearInterval(timer))
   <p v-if="error" class="err" role="alert" style="margin: 0">{{ error }}<template v-if="list"> · showing the last list</template></p>
 
   <p v-if="said" :role="said.bad ? 'alert' : 'status'" style="margin: 0" :style="{ color: said.bad ? 'var(--danger)' : 'var(--ok)' }">{{ said.text }}</p>
-  <ControlNote v-if="control" :control="control" :server="name" />
+  <ControlNote v-if="control" :windows="win" :control="control" :server="name" />
 
   <section v-if="list || !error" class="card" aria-label="Services">
     <div class="bar-title" style="padding: 6px 8px 6px 16px">
@@ -123,15 +127,15 @@ onBeforeUnmount(() => clearInterval(timer))
     </div>
     <p v-if="!list" class="muted msg">Loading services…</p>
     <p v-else-if="!rows.length" class="muted msg">{{ query ? 'No services match.' : filter.key === 'failed' ? 'Nothing has failed.' : 'No services here.' }}</p>
-    <div v-else style="overflow-x: auto">
+    <div v-else style="position: relative; overflow-x: auto">
       <table class="t" style="min-width: 680px">
-        <thead><tr><th scope="col" class="lbl" style="width: 32%">Service</th><th scope="col" class="lbl" style="width: 16%">State</th><th scope="col" class="lbl">What it is</th><th scope="col" class="lbl" style="width: 11%">Belongs to</th><th v-if="control" scope="col" style="width: 190px"><span class="sr-only">Actions</span></th></tr></thead>
+        <thead><tr><th scope="col" class="lbl" style="width: 32%">Service</th><th scope="col" class="lbl" style="width: 16%">State</th><th scope="col" class="lbl">{{ win ? 'Service name' : 'What it is' }}</th><th scope="col" class="lbl" style="width: 11%">{{ win ? 'Starts' : 'Belongs to' }}</th><th v-if="control" scope="col" style="width: 190px"><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>
           <tr v-for="s in rows" :key="s.name + s.user">
-            <th scope="row" class="mono">{{ s.name }}</th>
+            <th scope="row" class="mono">{{ win ? s.desc || s.name : s.name }}</th>
             <td><LhStatus v-bind="chip(s)" /></td>
-            <td class="muted">{{ s.desc }}</td>
-            <td class="muted">{{ s.user ? 'User' : 'System' }}</td>
+            <td class="muted">{{ win ? s.name : s.desc }}</td>
+            <td class="muted">{{ win ? startWords[s.start ?? ''] ?? '—' : s.user ? 'User' : 'System' }}</td>
             <td v-if="control" class="acts">
               <span v-if="busy === key(s)" class="muted">Working…</span>
               <template v-else-if="can(s)">

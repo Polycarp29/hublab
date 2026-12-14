@@ -4,9 +4,12 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -18,12 +21,21 @@ import (
 	"time"
 
 	"labhub/internal/agentgw"
+	"labhub/internal/alerts"
 	"labhub/internal/api"
 	"labhub/internal/auth"
+	"labhub/internal/certs"
 	"labhub/internal/config"
+	"labhub/internal/demo"
+	"labhub/internal/lab"
+	"labhub/internal/phones"
 	"labhub/internal/proto"
+	"labhub/internal/reach"
+	"labhub/internal/runner"
+	"labhub/internal/secret"
 	"labhub/internal/store"
 	"labhub/internal/syncjobs"
+	"labhub/internal/uptime"
 	"labhub/internal/web"
 )
 
@@ -57,13 +69,44 @@ func main() {
 	}
 
 	authSvc := auth.New(st, cfg.TLS())
-	gw := agentgw.New(cfg.AgentToken, st, cfg.AgentHubs())
+	where := reach.New(cfg.PublicURLs, cfg.Listen)
+	gw := agentgw.New(cfg.AgentToken, st, where.URLs, cfg.AgentDir)
+	secure, err := startSecure(cfg)
+	if err != nil {
+		log.Printf("no HTTPS: %v", err) // worth having, not worth failing over
+	} else if secure != nil {
+		gw.SetSecure(cfg.HTTPS, string(secure.maker.CA()))
+	}
+	go gw.WatchAddresses(ctx.Done())
 	syncMgr, err := syncjobs.New(ctx, st, gw)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer syncMgr.Wait() // runs end when ctx does; let them save their result
-	app := api.New(st, authSvc, gw, syncMgr, web.FS(), cfg.DevOrigins, cfg.AgentDir, cfg.PublicURLs, cfg.Allow)
+	box, err := secret.Open(cfg.DataDir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	runs, err := runner.New(ctx, st, gw, box)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer runs.Wait()
+	up := uptime.New(st)
+	go up.Run(ctx)
+	router := phones.NewRouter()
+	go router.Run(ctx)
+	phoneLab := lab.New(cfg.DataDir)
+	watcher := alerts.New(st, gw, up, router, cfg.NotifyURL)
+	watcher.SetLab(phoneLab)
+	go watcher.Run(ctx)
+	app := api.New(st, authSvc, gw, syncMgr, runs, up, web.FS(), cfg.DevOrigins, cfg.AgentDir, where.URLs, cfg.Allow)
+
+	pretend := demo.New(ctx, st, cfg.DataDir, cfg.Listen, cfg.TLS())
+	app.SetRouter(router)
+	app.SetLab(phoneLab)
+	app.SetPhoneCache(phones.NewCache(filepath.Join(cfg.DataDir, "phones")))
+	app.SetDemo(pretend.Add)
 
 	go func() { // housekeeping: sessions every 10 min, a database backup once a day (keep 7)
 		backup := func() {
@@ -82,10 +125,19 @@ func main() {
 				return
 			case <-t.C:
 				authSvc.Sweep(ctx)
+				if err := st.PruneAudit(ctx, 180*24*time.Hour, 200_000); err != nil {
+					log.Printf("audit: %v", err)
+				}
+				st.PruneHistory(ctx, 95*24*time.Hour)
+				st.PruneAlerts(ctx, 90*24*time.Hour)
 				backup() // no-op unless the day changed
 			}
 		}
 	}()
+
+	if secure != nil {
+		app.SetSecure(cfg.HTTPS, secure.maker.CA())
+	}
 
 	// -listen takes one or more comma-separated addresses, e.g.
 	// "127.0.0.1:8080,192.168.1.10:8080" (local + LAN/VPN, not every interface).
@@ -113,6 +165,21 @@ func main() {
 		log.Printf("labhub-api %s listening on %s (tls=%v, dev=%v)", proto.Version, addr, cfg.TLS(), cfg.DevOrigins)
 	}
 
+	if secure != nil {
+		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(io.Discard, "", 0), // browsers that don't trust it yet
+			TLSConfig:    &tls.Config{GetCertificate: secure.maker.Get, MinVersion: tls.VersionTLS12},
+			TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){}} // HTTP/1.1, which the WebSockets need
+		servers = append(servers, srv)
+		go func() {
+			if err := srv.ServeTLS(secure.ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("HTTPS: %v", err)
+			}
+		}()
+		log.Printf("HTTPS on port %s", cfg.HTTPS)
+	}
+
+	pretend.Resume()
+
 	select {
 	case err := <-errc:
 		log.Fatal(err)
@@ -123,6 +190,35 @@ func main() {
 	for _, srv := range servers {
 		srv.Shutdown(shutdown)
 	}
+}
+
+type secureSide struct {
+	maker *certs.Maker
+	ln    net.Listener
+}
+
+// startSecure prepares HTTPS, or returns nil if it is off.
+func startSecure(cfg *config.Config) (*secureSide, error) {
+	if cfg.HTTPS == "" {
+		return nil, nil
+	}
+	host, _ := os.Hostname()
+	host, _, _ = strings.Cut(host, ".")
+	m, err := certs.Open(filepath.Join(cfg.DataDir, "tls"), host, reach.Local)
+	if err != nil {
+		return nil, err
+	}
+	// To the same networks as -listen.
+	first, _, _ := strings.Cut(cfg.Listen, ",")
+	on, _, err := net.SplitHostPort(strings.TrimSpace(first))
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(on, cfg.HTTPS))
+	if err != nil {
+		return nil, err
+	}
+	return &secureSide{m, ln}, nil
 }
 
 // installService registers the hub with systemd (starts at boot, restarts on

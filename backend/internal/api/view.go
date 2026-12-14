@@ -17,17 +17,13 @@ var viewTypes = map[string]string{
 	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
 	".svg": "image/svg+xml", ".bmp": "image/bmp", ".ico": "image/x-icon", ".avif": "image/avif",
 	".mp3": "audio/mpeg", ".flac": "audio/flac", ".wav": "audio/wav", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac",
-	".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska", ".mov": "video/quicktime", ".ogv": "video/ogg",
+	".3gp": "video/3gpp", ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska", ".mov": "video/quicktime", ".ogv": "video/ogg",
 	".pdf": "application/pdf",
 }
 
 // viewFile serves a file to the viewer: in place rather than as a download,
 // and in parts, so that a video can be skipped through.
 func (api *API) viewFile(w http.ResponseWriter, r *http.Request, name, p string) {
-	ctype := viewTypes[strings.ToLower(path.Ext(p))]
-	if ctype == "" {
-		ctype = "text/plain; charset=utf-8"
-	}
 	parts := api.gw.Supports(name, proto.FeatureRanges) == nil
 	offset, length, ranged := parseRange(r.Header.Get("Range"))
 	ranged = ranged && parts
@@ -42,15 +38,7 @@ func (api *API) viewFile(w http.ResponseWriter, r *http.Request, name, p string)
 			api.auditFiles(r, name, "View "+p)
 		}
 		h := w.Header()
-		h.Set("Content-Type", ctype)
-		h.Set("Content-Disposition", "inline")
-		h.Set("Cache-Control", "no-store")
-		if ctype == "application/pdf" { // shown in a frame by the browser's own viewer
-			h.Set("X-Frame-Options", "SAMEORIGIN")
-			h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'")
-		} else {
-			h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'; sandbox; frame-ancestors 'none'")
-		}
+		viewHeaders(h, p)
 		if parts {
 			h.Set("Accept-Ranges", "bytes")
 		}
@@ -76,6 +64,23 @@ func (api *API) viewFile(w http.ResponseWriter, r *http.Request, name, p string)
 		panic(http.ErrAbortHandler)
 	}
 	api.filesErr(w, name, err)
+}
+
+// viewHeaders are for showing a file in place, so that it can't run as a page of ours.
+func viewHeaders(h http.Header, p string) {
+	ctype := viewTypes[strings.ToLower(path.Ext(p))]
+	if ctype == "" {
+		ctype = "text/plain; charset=utf-8"
+	}
+	h.Set("Content-Type", ctype)
+	h.Set("Content-Disposition", "inline")
+	h.Set("Cache-Control", "no-store")
+	if ctype == "application/pdf" { // shown in a frame by the browser's own viewer
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'")
+	} else {
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'; sandbox; frame-ancestors 'none'")
+	}
 }
 
 // parseRange understands "bytes=a-b" and "bytes=a-". Anything else is

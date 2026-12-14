@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <style name="App" parent="android:Theme.Material.NoActionBar">
+    <item name="android:windowBackground">#181818</item>
+    <item name="android:statusBarColor">#181818</item>
+    <item name="android:navigationBarColor">#181818</item>
+    <item name="android:colorAccent">#2ECC71</item>
+    <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:ignore="NewApi" xmlns:tools="http://schemas.android.com/tools">true</item>
+  </style>
+</resources>

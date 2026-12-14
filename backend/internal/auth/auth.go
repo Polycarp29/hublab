@@ -101,6 +101,15 @@ func (a *Service) CompleteTOTP(ctx context.Context, ip, challengeID, code string
 	return u, nil
 }
 
+// cookieName: where both HTTP and HTTPS are served, each has its own. Browsers
+// won't let a page without encryption touch a cookie set with it.
+func (a *Service) cookieName(r *http.Request) string {
+	if r.TLS != nil && !a.secure {
+		return CookieName + "_tls"
+	}
+	return CookieName
+}
+
 // StartSession creates a session and sets the cookie.
 func (a *Service) StartSession(w http.ResponseWriter, r *http.Request, u *store.User) error {
 	token := randomHex(32)
@@ -109,18 +118,18 @@ func (a *Service) StartSession(w http.ResponseWriter, r *http.Request, u *store.
 	}
 	a.store.TouchUser(r.Context(), u.ID)
 	http.SetCookie(w, &http.Cookie{
-		Name: CookieName, Value: token, Path: "/", MaxAge: int(sessionTTL.Seconds()),
-		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteStrictMode,
+		Name: a.cookieName(r), Value: token, Path: "/", MaxAge: int(sessionTTL.Seconds()),
+		HttpOnly: true, Secure: a.secure || r.TLS != nil, SameSite: http.SameSiteStrictMode,
 	})
 	return nil
 }
 
 func (a *Service) EndSession(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(CookieName); err == nil {
+	if c, err := r.Cookie(a.cookieName(r)); err == nil {
 		a.store.DeleteSession(r.Context(), hashToken(c.Value))
 	}
-	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: a.cookieName(r), Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: a.secure || r.TLS != nil, SameSite: http.SameSiteStrictMode})
 }
 
 // ---- middleware ----
@@ -135,7 +144,7 @@ func UserFrom(ctx context.Context) *store.User {
 // Require lets the request through only with a live session and at least minRole.
 func (a *Service) Require(minRole string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := r.Cookie(CookieName)
+		c, err := r.Cookie(a.cookieName(r))
 		if err != nil {
 			http.Error(w, `{"error":"not signed in"}`, http.StatusUnauthorized)
 			return

@@ -3,10 +3,10 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,13 +19,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/creack/pty"
 	"github.com/gorilla/websocket"
 
 	"labhub/internal/proto"
@@ -36,6 +36,7 @@ type Config struct {
 	Hub    string   `json:"hub"`            // first address (kept for older configs)
 	Hubs   []string `json:"hubs,omitempty"` // every ws(s):// address of /agent/v1/connect, tried in order
 	Name   string   `json:"name"`           // server name, chosen when the join token was made
+	CA     string   `json:"ca,omitempty"`   // the hub's own certificate authority, PEM
 	Secret string   `json:"secret"`         // this agent's own secret (the hub keeps only its hash)
 }
 
@@ -45,30 +46,31 @@ func main() {
 		case "enroll":
 			enroll(os.Args[2:])
 			return
-		case "control":
-			controlMain(os.Args[2:])
-			return
-		case "allow-control":
-			allowControl(os.Args[2:])
+		case "version":
+			fmt.Println("labhub-agent", proto.Version)
 			return
 		case "install-service":
 			installService(os.Args[2:])
 			return
+		default:
+			if platformCommand(os.Args[1], os.Args[2:]) {
+				return
+			}
 		}
 	}
 
 	cfgPath := flag.String("config", defaultConfigPath(), "agent config written by 'labhub-agent enroll'")
 	hubURL := flag.String("hub", os.Getenv("LABHUB_HUB"), "hub agent endpoint (dev, with LABHUB_AGENT_TOKEN)")
 	name := flag.String("name", "", "server name (dev, with LABHUB_AGENT_TOKEN; default: hostname)")
-	flag.DurationVar(&desk.idleAfter, "desktop-idle", 30*time.Minute, "stop the remote desktop after this long with nobody connected")
+	platformFlags()
 	flag.Parse()
 
-	// Don't leave the remote desktop behind.
+	// Don't leave anything running behind.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sig
-		desk.stop()
+		platformStop()
 		os.Exit(0)
 	}()
 
@@ -76,6 +78,8 @@ func main() {
 	cfgFromFile := false
 	if b, err := os.ReadFile(*cfgPath); err == nil {
 		cfgFromFile = true
+		startNewer()
+		keepsUpdated = canUpdate()
 		if err := json.Unmarshal(b, &cfg); err != nil {
 			log.Fatalf("read %s: %v", *cfgPath, err)
 		}
@@ -98,21 +102,24 @@ func main() {
 	var mu sync.Mutex
 	hubs := func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), cfg.Hubs...) }
 	// The hub may push a new address list (e.g. after its IP changed): save it.
-	onHubs := func(list []string) {
+	onHubs := func(list []string, ca string) {
 		mu.Lock()
 		defer mu.Unlock()
-		if len(list) == 0 || strings.Join(list, ",") == strings.Join(cfg.Hubs, ",") {
+		if len(list) == 0 || ca == cfg.CA && strings.Join(list, ",") == strings.Join(cfg.Hubs, ",") {
 			return
 		}
-		cfg.Hubs, cfg.Hub = list, list[0]
+		cfg.Hubs, cfg.Hub, cfg.CA = list, list[0], ca
+		trust(ca)
 		if b, err := json.MarshalIndent(cfg, "", "  "); err == nil && cfgFromFile {
-			if err := os.WriteFile(*cfgPath, b, 0o600); err != nil {
+			if err := saveConfig(*cfgPath, b); err != nil {
 				log.Printf("could not save new hub addresses: %v", err)
 				return
 			}
 		}
 		log.Printf("hub addresses updated: %s", strings.Join(list, ", "))
 	}
+
+	trust(cfg.CA)
 
 	// Reconnect forever: try every address in turn, then back off (1s..30s, with jitter).
 	backoff := time.Second
@@ -123,6 +130,7 @@ func main() {
 			if next, err := loadConfig(*cfgPath); err == nil {
 				mu.Lock()
 				cfg = next
+				trust(cfg.CA)
 				mu.Unlock()
 			} else {
 				log.Printf("keeping the current settings: %v", err)
@@ -132,7 +140,7 @@ func main() {
 		for _, h := range hubs() {
 			err := run(h, cfg.Name, cfg.Secret, onHubs)
 			log.Printf("%s: %v", h, err)
-			if time.Since(start) > time.Minute {
+			if time.Since(start) > time.Minute || errors.Is(err, errSwitch) {
 				break // we were connected for a while: start the list again from the top
 			}
 		}
@@ -168,7 +176,7 @@ func loadConfig(path string) (Config, error) {
 // dialHub connects to the hub. Go's own resolver (used in static builds) can't
 // look up mDNS names, so for *.local addresses we ask the system's.
 func dialHub(ctx context.Context, network, addr string) (net.Conn, error) {
-	var d net.Dialer
+	d := net.Dialer{Timeout: 6 * time.Second} // an address from another network never answers
 	host, port, err := net.SplitHostPort(addr)
 	if err == nil && strings.HasSuffix(strings.ToLower(host), ".local") {
 		out, _ := exec.CommandContext(ctx, "getent", "ahostsv4", host).Output()
@@ -232,80 +240,13 @@ func enroll(args []string) {
 	}
 	cfg := Config{Hub: hubs[0], Hubs: hubs, Name: out.Name, Secret: out.Secret}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
-	if err := os.MkdirAll(filepath.Dir(*cfgPath), 0o700); err != nil {
+	if err := privateDir(filepath.Dir(*cfgPath)); err != nil {
 		log.Fatal(err)
 	}
 	if err := os.WriteFile(*cfgPath, b, 0o600); err != nil {
 		log.Fatal(err)
 	}
 	fmt.Printf("enrolled as %q; config saved to %s\n", out.Name, *cfgPath)
-}
-
-// installService registers the agent with systemd so it keeps running after
-// the terminal closes and starts again after a reboot. As root it installs a
-// system service; as a normal user, a systemd --user service (no root needed).
-func installService(args []string) {
-	fs := flag.NewFlagSet("install-service", flag.ExitOnError)
-	cfgPath := fs.String("config", defaultConfigPath(), "agent config written by 'labhub-agent enroll'")
-	fs.Parse(args)
-
-	if _, err := os.Stat(*cfgPath); err != nil {
-		log.Fatalf("no config at %s: run 'labhub-agent enroll' first", *cfgPath)
-	}
-	cfgAbs, _ := filepath.Abs(*cfgPath)
-	exe, err := os.Executable()
-	if err != nil {
-		log.Fatal(err)
-	}
-	exe, _ = filepath.EvalSymlinks(exe)
-
-	root := os.Geteuid() == 0
-	unitDir := "/etc/systemd/system"
-	wantedBy := "multi-user.target"
-	ctl := []string{"systemctl"}
-	if !root {
-		dir, err := os.UserConfigDir()
-		if err != nil {
-			log.Fatal(err)
-		}
-		unitDir = filepath.Join(dir, "systemd", "user")
-		wantedBy = "default.target"
-		ctl = []string{"systemctl", "--user"}
-	}
-	unit := fmt.Sprintf(`[Unit]
-Description=labhub agent
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=%s -config %s
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=%s
-`, exe, cfgAbs, wantedBy)
-
-	if err := os.MkdirAll(unitDir, 0o755); err != nil {
-		log.Fatal(err)
-	}
-	unitPath := filepath.Join(unitDir, "labhub-agent.service")
-	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
-		log.Fatal(err)
-	}
-	for _, cmd := range [][]string{append(ctl, "daemon-reload"), append(ctl, "enable", "labhub-agent"), append(ctl, "restart", "labhub-agent")} {
-		c := exec.Command(cmd[0], cmd[1:]...)
-		c.Stdout, c.Stderr = os.Stdout, os.Stderr
-		if err := c.Run(); err != nil {
-			log.Fatalf("%s: %v", strings.Join(cmd, " "), err)
-		}
-	}
-	fmt.Printf("labhub agent is now a %s service (%s).\n", map[bool]string{true: "system", false: "user"}[root], unitPath)
-	fmt.Printf("It keeps running after you close this terminal. Logs: %s status labhub-agent\n", strings.Join(ctl, " "))
-	if !root {
-		fmt.Println("To keep it running after you log out and start it at boot, run once:")
-		fmt.Printf("  sudo loginctl enable-linger %s\n", os.Getenv("USER"))
-	}
 }
 
 func contains(list []string, s string) bool {
@@ -317,15 +258,8 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-func defaultConfigPath() string {
-	if os.Geteuid() == 0 {
-		return "/etc/labhub/agent.json"
-	}
-	if dir, err := os.UserConfigDir(); err == nil {
-		return filepath.Join(dir, "labhub", "agent.json")
-	}
-	return "agent.json"
-}
+// keepsUpdated: a real, enrolled agent, not one started for development.
+var keepsUpdated bool
 
 type agent struct {
 	conn     *websocket.Conn
@@ -340,21 +274,35 @@ type agent struct {
 }
 
 type session struct {
-	cmd *exec.Cmd
-	pty *os.File
+	tty  tty
+	term *term // outlives the session
+}
+
+// tty is a shell in a terminal of its own.
+type tty interface {
+	io.ReadWriteCloser
+	Resize(cols, rows uint16) error
+	Kill()              // it and what it started
+	Wait()              // until it has ended
+	Foreground() string // the name of what is running in it, if known
 }
 
 func (a *agent) send(m proto.Msg) error {
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
+	a.conn.SetWriteDeadline(time.Now().Add(20 * time.Second))
 	return a.conn.WriteJSON(m)
 }
 
-func run(hubURL, name, token string, onHubs func([]string)) error {
+var triedSecure atomic.Bool
+
+var errSwitch = errors.New("changing to an encrypted connection")
+
+func run(hubURL, name, token string, onHubs func([]string, string)) error {
 	h := http.Header{}
 	h.Set("Authorization", "Bearer "+token)
 	h.Set("X-Agent-Name", name)
-	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, NetDialContext: dialHub, Proxy: http.ProxyFromEnvironment}
+	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, NetDialContext: dialHub, Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsConf()}
 	conn, resp, err := dialer.Dial(hubURL, h)
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
@@ -382,6 +330,11 @@ func run(hubURL, name, token string, onHubs func([]string)) error {
 
 	if err := a.send(proto.Msg{Type: proto.TypeHello, Info: collectInfo()}); err != nil {
 		return err
+	}
+
+	if keepsUpdated {
+		well := time.AfterFunc(30*time.Second, startedWell)
+		defer well.Stop()
 	}
 
 	done := make(chan struct{})
@@ -412,21 +365,34 @@ func run(hubURL, name, token string, onHubs func([]string)) error {
 			a.open(m)
 		case proto.TypeData:
 			if s := a.get(m.Session); s != nil {
-				s.pty.Write(m.Data)
+				s.tty.Write(m.Data)
 			}
 		case proto.TypeResize:
 			if s := a.get(m.Session); s != nil {
-				pty.Setsize(s.pty, &pty.Winsize{Cols: m.Cols, Rows: m.Rows})
+				s.tty.Resize(m.Cols, m.Rows)
 			}
 		case proto.TypeClose:
 			a.kill(m.Session)
+		case proto.TypeKill:
+			if s := a.get(m.Session); s != nil && s.term != nil {
+				s.term.end()
+			}
+		case proto.TypeUpdate:
+			if keepsUpdated {
+				go a.update(m.Build, m.Force)
+			}
 		case proto.TypeFS:
 			if m.FS != nil {
 				go a.handleFS(m.Session, *m.FS)
 			}
 		case proto.TypeHubs:
 			if onHubs != nil {
-				onHubs(m.Hubs)
+				onHubs(m.Hubs, m.CA)
+				// Now that we know how, change to an encrypted connection. Once: if it
+				// turns out not to work, this one will do.
+				if len(m.Hubs) > 0 && strings.HasPrefix(hubURL, "ws:") && strings.HasPrefix(m.Hubs[0], "wss:") && !triedSecure.Swap(true) && secureWorks(m.Hubs[0]) {
+					return errSwitch
+				}
 			}
 		}
 	}
@@ -439,32 +405,24 @@ func (a *agent) get(id string) *session {
 }
 
 func (a *agent) open(m proto.Msg) {
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/bash"
-		if _, err := os.Stat(shell); err != nil {
-			shell = "/bin/sh"
-		}
+	cols, rows := m.Cols, m.Rows
+	if cols == 0 || rows == 0 {
+		cols, rows = 80, 24
 	}
-	cmd := exec.Command(shell, "-l")
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	if home, err := os.UserHomeDir(); err == nil {
-		cmd.Dir = home
+	if m.Term != "" {
+		a.openTerm(m, cols, rows)
+		return
 	}
-	size := &pty.Winsize{Cols: 80, Rows: 24}
-	if m.Cols > 0 && m.Rows > 0 {
-		size = &pty.Winsize{Cols: m.Cols, Rows: m.Rows}
-	}
-	f, err := pty.StartWithSize(cmd, size)
+	f, err := startTTY(cols, rows)
 	if err != nil {
 		a.send(proto.Msg{Type: proto.TypeClose, Session: m.Session, Error: err.Error()})
 		return
 	}
-	s := &session{cmd: cmd, pty: f}
+	s := &session{tty: f}
 	a.mu.Lock()
 	a.sessions[m.Session] = s
 	a.mu.Unlock()
-	log.Printf("session %s opened (%s)", m.Session, shell)
+	log.Printf("session %s opened", m.Session)
 
 	go func() {
 		buf := make([]byte, 32*1024)
@@ -479,7 +437,7 @@ func (a *agent) open(m proto.Msg) {
 				break
 			}
 		}
-		cmd.Wait()
+		f.Wait()
 		a.mu.Lock()
 		delete(a.sessions, m.Session)
 		a.mu.Unlock()
@@ -490,68 +448,44 @@ func (a *agent) open(m proto.Msg) {
 }
 
 func (a *agent) kill(id string) {
-	if s := a.get(id); s != nil && s.cmd.Process != nil {
-		s.cmd.Process.Kill()
+	s := a.get(id)
+	if s != nil && s.term != nil {
+		s.term.leave(id)
+		a.mu.Lock()
+		delete(a.sessions, id)
+		a.mu.Unlock()
+		return
+	}
+	if s != nil {
+		s.tty.Kill()
 	}
 }
 
 func (a *agent) closeAll() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, s := range a.sessions {
-		if s.cmd.Process != nil {
-			s.cmd.Process.Kill()
+	for id, s := range a.sessions {
+		if s.term != nil {
+			s.term.leave(id)
+			continue
 		}
+		s.tty.Kill()
 	}
 }
 
-// ---- system info (Linux /proc) ----
+// ---- system info ----
 
 func collectInfo() *proto.Info {
 	h, _ := os.Hostname()
-	info := &proto.Info{Hostname: h, OS: osName(), Arch: runtime.GOARCH, Version: proto.Version}
+	info := &proto.Info{Hostname: h, OS: osName(), Arch: runtime.GOARCH, Platform: platform, Version: proto.Version}
 	info.NICs = nics()
-	info.Features = []string{proto.FeatureFiles, proto.FeatureSync, proto.FeatureDesktop, proto.FeatureServices, proto.FeatureRanges, proto.FeatureControl}
+	info.User = agentUser()
+	info.Features = slices.Clone(features)
+	if keepsUpdated {
+		info.Features = append(info.Features, proto.FeatureUpdate)
+		info.Build = ownSum()
+	}
 	stats.sample(info)
-	if b, err := os.ReadFile("/proc/uptime"); err == nil {
-		if f := strings.Fields(string(b)); len(f) > 0 {
-			v, _ := strconv.ParseFloat(f[0], 64)
-			info.Uptime = uint64(v)
-		}
-	}
+	info.Uptime = uptime()
 	return info
-}
-
-// nics lists the physical network cards, so the hub can wake this server later.
-// Bridges, VPNs and containers have no "device" entry and are skipped.
-func nics() []proto.NIC {
-	ifs, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	var out []proto.NIC
-	for _, i := range ifs {
-		dir := filepath.Join("/sys/class/net", i.Name)
-		if _, err := os.Stat(filepath.Join(dir, "device")); err != nil || len(i.HardwareAddr) != 6 {
-			continue
-		}
-		_, err := os.Stat(filepath.Join(dir, "wireless"))
-		out = append(out, proto.NIC{Name: i.Name, MAC: i.HardwareAddr.String(), Wireless: err == nil})
-	}
-	return out
-}
-
-func osName() string {
-	f, err := os.Open("/etc/os-release")
-	if err != nil {
-		return runtime.GOOS
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		if v, ok := strings.CutPrefix(sc.Text(), "PRETTY_NAME="); ok {
-			return strings.Trim(v, `"`)
-		}
-	}
-	return runtime.GOOS
 }

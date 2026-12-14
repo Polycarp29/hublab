@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
+import { useServersStore } from '@/stores/servers'
 import LhPrompt from '@/components/LhPrompt.vue'
 import LhIcon from '@/components/LhIcon.vue'
 import LhButton from '@/components/LhButton.vue'
@@ -9,18 +10,37 @@ import type { Capability, JoinToken } from '@/api/types'
 
 type Step = 1 | 2 | 3
 const step = ref<Step>(1)
+const store = useServersStore()
 
 // ---- step 1: name it ----
 const name = ref('')
 const tags = ref('')
 const caps = ref<Capability[]>(['shell', 'files', 'sync'])
-const capOptions: { id: Capability; label: string; hint: string }[] = [
+const allCaps: { id: Capability; label: string; hint: string }[] = [
   { id: 'shell', label: 'Shell', hint: 'Web terminal, as the agent user' },
   { id: 'files', label: 'Files', hint: 'Browse, upload, download' },
   { id: 'sync', label: 'Sync', hint: 'Source or target of sync jobs' },
   { id: 'desktop', label: 'Remote desktop', hint: 'Also installs TigerVNC and Openbox' },
 ]
-const control = ref(false)
+const os = ref<'linux' | 'windows'>('linux')
+const access = ref<'limited' | 'control' | 'admin'>('limited')
+const accessOptions = [
+  { id: 'limited', label: 'Limited', hint: 'Runs as a user of its own. Can\'t open other people\'s files or become administrator.' },
+  { id: 'control', label: 'Programs and services', hint: 'Limited, and can also end programs and manage services and containers.' },
+  { id: 'admin', label: 'Full admin (root)', hint: 'Everything: every file, every command. Only for servers that are yours.' },
+] as const
+// What Windows can't do yet isn't offered.
+const capOptions = computed(() => os.value === 'windows' ? allCaps.filter((c) => c.id !== 'desktop').map((c) => c.id === 'shell' ? { ...c, hint: 'PowerShell, programs and services' } : c) : allCaps)
+const accessChoices = computed(() => os.value === 'windows' ? [
+  { id: 'limited' as const, label: 'Limited', hint: "Runs as an account of its own. Can't open other people's files or become administrator." },
+  { id: 'admin' as const, label: 'Full admin', hint: 'Everything: every file, program and service. Only for computers that are yours.' },
+] : accessOptions)
+watch(os, (o) => {
+  if (o !== 'windows') return
+  caps.value = caps.value.filter((c) => c !== 'desktop')
+  if (access.value === 'control') access.value = 'limited'
+  method.value = 'script'
+})
 const nameOk = computed(() => /^[a-zA-Z0-9._-]{1,63}$/.test(name.value.trim()))
 const busy = ref(false)
 const error = ref('')
@@ -32,7 +52,7 @@ async function createToken() {
   error.value = ''
   try {
     const t = tags.value.split(',').map((s) => s.trim()).filter(Boolean)
-    jt.value = await api.createJoinToken(name.value.trim().toLowerCase(), t, caps.value)
+    jt.value = await api.createJoinToken(name.value.trim().toLowerCase(), t, caps.value, access.value)
     step.value = 2
     startCountdown()
   } catch (e) {
@@ -42,11 +62,31 @@ async function createToken() {
   }
 }
 
+// ---- or a demo ----
+const router = useRouter()
+async function addDemo() {
+  busy.value = true
+  error.value = ''
+  try {
+    const { name: n } = await api.addDemo()
+    for (let i = 0; i < 20; i++) { // it connects in a moment
+      if ((await api.server(n)).online) break
+      await new Promise((r) => setTimeout(r, 300))
+    }
+    await store.refresh() // so that its screen is known
+    await router.push(`/servers/${n}`)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Could not add the demo'
+  } finally {
+    busy.value = false
+  }
+}
+
 // ---- step 2: install ----
 const method = ref<'script' | 'manual'>('script')
 // Use the hub's advertised address (stable for agents), not however this page was opened.
 const origin = computed(() => jt.value?.hub_url || location.origin)
-const oneLiner = computed(() => jt.value ? `curl -fsSL ${origin.value}/api/v1/agent/install.sh | sudo LABHUB_JOIN=${jt.value.token}${caps.value.includes('desktop') ? ' LABHUB_DESKTOP=1' : ''}${control.value ? ' LABHUB_CONTROL=1' : ''} sh` : '')
+const oneLiner = computed(() => jt.value ? os.value === 'windows' ? `$env:LABHUB_JOIN='${jt.value.token}'; ${access.value === 'admin' ? "$env:LABHUB_ADMIN='1'; " : ''}irm ${origin.value}/api/v1/agent/install.ps1 | iex` : `curl -fsSL ${origin.value}/api/v1/agent/install.sh | sudo LABHUB_JOIN=${jt.value.token}${caps.value.includes('desktop') ? ' LABHUB_DESKTOP=1' : ''}${access.value === 'control' ? ' LABHUB_CONTROL=1' : access.value === 'admin' ? ' LABHUB_ADMIN=1' : ''} sh` : '')
 const manual = computed(() => jt.value ? [
   'mkdir -p ~/.local/bin',
   `curl -fsSL ${origin.value}/api/v1/agent/download/amd64 -o ~/.local/bin/labhub-agent   # arm64 for a Pi`,
@@ -137,6 +177,7 @@ const stepState = (n: number) => n < step.value ? 'done' : n === step.value ? 'c
   <section class="card panel">
     <!-- step 1 -->
     <form v-if="step === 1" class="stack" @submit.prevent="createToken">
+      <div class="demo"><div><div class="sl">Just want to look around?</div><div class="muted small">Adds demo-pc, a make-believe Windows computer inside labhub. Nothing on it is real, and you can remove it at any time.</div></div><LhButton :disabled="busy" @click="addDemo">Add the Windows demo</LhButton></div>
       <div class="two">
         <label class="lab">Server name
           <input v-model="name" class="field mono" placeholder="docker-02" autocomplete="off" spellcheck="false" required maxlength="63">
@@ -148,16 +189,25 @@ const stepState = (n: number) => n < step.value ? 'done' : n === step.value ? 'c
         </label>
       </div>
       <fieldset class="caps">
+        <legend class="lab">What it runs</legend>
+        <label class="cap"><input v-model="os" type="radio" name="os" value="linux"><span><span class="sl">Linux</span><span class="muted small" style="display: block">Ubuntu, Debian, Raspberry Pi and others</span></span></label>
+        <label class="cap"><input v-model="os" type="radio" name="os" value="windows"><span><span class="sl">Windows</span><span class="muted small" style="display: block">Windows 10, 11, or Server 2019 and newer</span></span></label>
+      </fieldset>
+      <fieldset class="caps">
         <legend class="lab">Allow on this server</legend>
         <label v-for="c in capOptions" :key="c.id" class="cap">
           <input v-model="caps" type="checkbox" :value="c.id">
           <span><span class="sl">{{ c.label }}</span><span class="muted small" style="display: block">{{ c.hint }}</span></span>
         </label>
-        <label class="cap">
-          <input v-model="control" type="checkbox">
-          <span><span class="sl">Full control</span><span class="muted small" style="display: block">End any program, stop any service</span></span>
+      </fieldset>
+      <fieldset class="caps">
+        <legend class="lab">How much access</legend>
+        <label v-for="a in accessChoices" :key="a.id" class="cap">
+          <input v-model="access" type="radio" name="access" :value="a.id">
+          <span><span class="sl">{{ a.label }}</span><span class="muted small" style="display: block">{{ a.hint }}</span></span>
         </label>
       </fieldset>
+      <p v-if="access === 'admin'" class="admin" role="status"><b>Every labhub owner and operator will be able to read, change and delete anything on this server.</b> If it is someone else's computer, get their agreement first.</p>
       <p v-if="error" class="err" role="alert">{{ error }}</p>
       <div class="foot">
         <LhButton to="/">Cancel</LhButton>
@@ -167,13 +217,18 @@ const stepState = (n: number) => n < step.value ? 'done' : n === step.value ? 'c
 
     <!-- step 2 -->
     <div v-else-if="step === 2 && jt" class="stack">
-      <div class="seg" role="tablist" aria-label="Install method" style="align-self: flex-start">
+      <ol v-if="os === 'windows'" style="margin: 0; padding-left: 20px; display: grid; gap: 6px">
+        <li>On <b>{{ jt.name }}</b>, right-click <b>Start</b> and choose <b>Terminal (Admin)</b>. On Windows 10 it is called <b>Windows PowerShell (Admin)</b>.</li>
+        <li>Paste this and press Enter:</li>
+      </ol>
+      <div v-if="os === 'linux'" class="seg" role="tablist" aria-label="Install method" style="align-self: flex-start">
         <button role="tab" class="btn btn-sm" :class="{ on: method === 'script' }" :aria-selected="method === 'script'" @click="method = 'script'">One-line install</button>
         <button role="tab" class="btn btn-sm" :class="{ on: method === 'manual' }" :aria-selected="method === 'manual'" @click="method = 'manual'">Manual</button>
       </div>
-      <p class="muted" style="margin: 0">
-        <template v-if="method === 'script'">Run this on <b style="color: var(--text)">{{ jt.name }}</b>. It installs the agent for x86_64 or ARM64, enrolls it, and starts it as a systemd service under a <span class="mono">labhub</span> user.</template>
-        <template v-else>No root? This installs the agent for your user and runs it as a systemd <i>user</i> service, so it keeps running after you close the terminal. Shells run as you. To keep it running after you log out and at boot, also run <span class="mono">sudo loginctl enable-linger $USER</span> once.<template v-if="caps.includes('desktop')"> The remote desktop's own programs need root: its page shows the command.</template></template>
+      <p v-if="os === 'windows'" class="muted" style="margin: 0">It installs the agent and starts it with Windows, <template v-if="access === 'admin'"><b style="color: var(--warn)">with full access</b> to the computer</template><template v-else>as an account of its own</template>. No ports are opened. Windows may ask whether you trust it, as labhub isn't signed by a company.</p>
+      <p v-else class="muted" style="margin: 0">
+        <template v-if="method === 'script'">Run this on <b style="color: var(--text)">{{ jt.name }}</b>. It installs the agent and starts it <template v-if="access === 'admin'">as <b style="color: var(--warn)">root, with full access</b></template><template v-else>under a <span class="mono">labhub</span> user of its own</template>.</template>
+        <template v-else><template v-if="access !== 'limited'"><b style="color: var(--warn)">The access you chose only comes with the one-line install.</b> </template>No root? This installs the agent for your user and runs it as a systemd <i>user</i> service, so it keeps running after you close the terminal. Shells run as you. To keep it running after you log out and at boot, also run <span class="mono">sudo loginctl enable-linger $USER</span> once.<template v-if="caps.includes('desktop')"> The remote desktop's own programs need root: its page shows the command.</template></template>
       </p>
       <div class="code">
         <pre class="mono" tabindex="0" aria-label="Command to run on the server">{{ shown }}</pre>
@@ -226,12 +281,15 @@ const stepState = (n: number) => n < step.value ? 'done' : n === step.value ? 'c
 .num.done { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
 .panel { padding: 28px; max-width: 880px; }
 .stack { display: flex; flex-direction: column; gap: 20px; }
+.demo { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-radius: 8px; background: var(--hover); }
+.demo > div { flex: 1 1 300px; }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
 .lab { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 500; }
 .caps { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
 .caps legend { margin-bottom: 10px; }
 .cap { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border: 1px solid var(--line2); border-radius: 8px; cursor: pointer; }
 .cap input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--primary); }
+.admin { margin: 0; padding: 12px 14px; border: 1px solid var(--warn); border-radius: 8px; background: var(--warn-soft); font-size: 14px; }
 .foot { display: flex; justify-content: space-between; gap: 12px; padding-top: 18px; border-top: 1px solid var(--line); }
 .seg .btn { background: transparent; border-color: transparent; color: var(--muted); box-shadow: none; }
 .seg .btn.on { background: var(--surface); border-color: var(--line2); color: var(--text); }

@@ -4,10 +4,13 @@ import { useRoute, useRouter } from 'vue-router'
 import LhPrompt from '@/components/LhPrompt.vue'
 import LhButton from '@/components/LhButton.vue'
 import LhTerminal from '@/components/LhTerminal.vue'
+import { api } from '@/api/client'
+import type { Term } from '@/api/types'
 import { embedded } from '@/desk/embed'
+import { winSkin } from '@/desk/skin'
 import { useServersStore } from '@/stores/servers'
 
-interface Tab { id: number; server: string; state: 'connecting' | 'open' | 'closed' }
+interface Tab { id: number; server: string; term: string; state: 'connecting' | 'open' | 'closed' }
 
 const route = useRoute()
 const router = useRouter()
@@ -23,13 +26,34 @@ let nextId = 1
 const online = computed(() => store.list.filter((s) => s.online))
 const active = computed(() => tabs.value.find((t) => t.id === activeId.value) ?? null)
 
-function open(server: string) {
-  const t: Tab = { id: nextId++, server, state: 'connecting' }
+const newTerm = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
+
+function open(server: string, term = newTerm()) {
+  const t: Tab = { id: nextId++, server, term, state: 'connecting' }
   tabs.value.push(t)
   activeId.value = t.id
 }
 
+// Picks up terminals left running on a server, or else starts one.
+async function resume(server: string) {
+  let left: Term[] = []
+  try {
+    left = await api.terminals(server)
+    if (left.some((t) => t.watched)) { // perhaps by this very page, before it was reloaded
+      await new Promise((r) => setTimeout(r, 800))
+      left = await api.terminals(server)
+    }
+  } catch { /* opening one will say what is wrong */ }
+  left = left.filter((t) => !t.watched && !tabs.value.some((x) => x.term === t.id)).sort((a, b) => a.started - b.started)
+  if (left.length) for (const t of left) open(server, t.id)
+  else open(server)
+}
+
+const els = new Map<number, InstanceType<typeof LhTerminal>>()
+const keep = (id: number) => (c: unknown) => { if (c) els.set(id, c as InstanceType<typeof LhTerminal>); else els.delete(id) }
+
 function close(id: number) {
+  els.get(id)?.kill()
   const i = tabs.value.findIndex((t) => t.id === id)
   if (i < 0) return
   tabs.value.splice(i, 1)
@@ -43,7 +67,7 @@ watch(() => route.params.name, (n) => {
   if (typeof n !== 'string' || !n) return
   const existing = tabs.value.find((t) => t.server === n && t.state !== 'closed')
   if (existing) activeId.value = existing.id
-  else open(n)
+  else void resume(n)
   if (embedded) own.value = n // a window on this server's screen
   else void router.replace({ name: 'terminal' })
 }, { immediate: true })
@@ -57,7 +81,7 @@ const dot = (s: Tab['state']) => s === 'open' ? 'var(--ok)' : s === 'connecting'
 </script>
 
 <template>
-  <header class="head">
+  <header v-if="!winSkin || !tabs.length" class="head" :class="{ pad: winSkin }">
     <div>
       <LhPrompt path="~/terminal">Terminal</LhPrompt>
       <p class="muted" style="margin: 4px 0 0">
@@ -78,18 +102,19 @@ const dot = (s: Tab['state']) => s === 'open' ? 'var(--ok)' : s === 'connecting'
     <div class="tabs" role="tablist" aria-label="Open sessions">
       <div v-for="t in tabs" :key="t.id" class="tab" :class="{ on: t.id === activeId }">
         <button role="tab" :aria-selected="t.id === activeId" class="tab-btn" @click="activeId = t.id">
-          <span class="dot" :style="{ background: dot(t.state) }" />{{ t.server }}
+          <span class="dot" :style="{ background: dot(t.state) }" />{{ winSkin ? 'PowerShell' : t.server }}
         </button>
         <button class="x" :aria-label="`Close session on ${t.server}`" @click="close(t.id)">×</button>
       </div>
+      <button v-if="winSkin" type="button" class="x" aria-label="New session" title="New session" @click="openPicked">+</button>
     </div>
     <div class="screens">
       <div v-for="t in tabs" v-show="t.id === activeId" :key="t.id" class="screen" role="tabpanel">
-        <LhTerminal :server="t.server" :active="t.id === activeId" @status="(s) => (t.state = s)" />
+        <LhTerminal :ref="keep(t.id)" :server="t.server" :term="t.term" :active="t.id === activeId" @status="(s) => (t.state = s)" />
       </div>
     </div>
     <div v-if="active" class="status mono">
-      <span>{{ active.server }} · {{ active.state }}</span><span>UTF-8 · xterm-256color</span>
+      <span>{{ active.server }} · {{ active.state }}</span><span>Keeps running if you leave; × ends it</span>
     </div>
   </section>
 
@@ -102,6 +127,7 @@ const dot = (s: Tab['state']) => s === 'open' ? 'var(--ok)' : s === 'connecting'
 
 <style scoped>
 .head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.head.pad { padding: 16px; }
 .pick { display: flex; flex-wrap: wrap; gap: 8px; }
 /* max-h-screen: fills the space under the header and never pushes the page to scroll
    (the layout pins this screen to the window). Output scrolls inside xterm. */

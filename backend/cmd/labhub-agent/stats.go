@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -104,13 +106,9 @@ func (s *sampler) measure() {
 		s.svcAt, s.services = now, countServices()
 	}
 	d.Services = s.services
+	d.Health = currentHealth()
 
 	s.info.Detail, s.at = d, now
-}
-
-func readFile(path string) string {
-	b, _ := os.ReadFile(path)
-	return string(b)
 }
 
 func readCPUs() []cpuTicks {
@@ -217,7 +215,7 @@ func disks() []proto.Disk {
 		used := (st.Blocks - st.Bfree) * size
 		seen[src] = len(out)
 		// Like df, leave out the space reserved for root.
-		out = append(out, proto.Disk{Path: at, Used: used, Total: used + st.Bavail*size})
+		out = append(out, proto.Disk{Path: at, Used: used, Total: used + st.Bavail*size, Inodes: inodes(st)})
 	}
 	slices.SortFunc(out, func(a, b proto.Disk) int { return cmp.Compare(a.Path, b.Path) })
 	return out[:min(len(out), 12)]

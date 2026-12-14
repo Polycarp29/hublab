@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import type { Capability } from '@/api/types'
+import type { IconName } from '@/components/icons'
 
 export interface App {
   key: string
@@ -17,6 +18,11 @@ export interface App {
 /** On the home screen: what concerns every server. */
 export const homeApps: App[] = [
   { key: 'overview', label: 'Monitor', path: '/', icon: 'utilities-system-monitor', w: 1080, h: 640 },
+  { key: 'deploy', label: 'Deploy', path: '/deploy', icon: 'application-x-executable', w: 900, h: 620, cap: 'shell' },
+  { key: 'run', label: 'Run', path: '/run', icon: 'application-x-shellscript', w: 900, h: 620, cap: 'shell' },
+  { key: 'uptime', label: 'Uptime', path: '/uptime', icon: 'text-html', w: 900, h: 620 },
+  { key: 'lab', label: 'App lab', path: '/lab', icon: 'lab', w: 1320, h: 760, owner: true },
+  { key: 'phones', label: 'Phones', path: '/phones', icon: 'phone', w: 900, h: 640 },
   { key: 'sync', label: 'Sync', path: '/sync', icon: 'freefilesync', w: 900, h: 560 },
   { key: 'audit', label: 'Audit log', path: '/audit', icon: 'gnome-logs', w: 980, h: 580 },
   { key: 'users', label: 'Users', path: '/users', icon: 'system-users', w: 760, h: 480 },
@@ -30,10 +36,22 @@ export const serverApps: App[] = [
   { key: 'terminal', label: 'Terminal', path: '/terminal/{name}', icon: 'utilities-terminal', w: 820, h: 500, many: true, cap: 'shell' },
   { key: 'tasks', label: 'Tasks', path: '/servers/{name}/tasks', icon: 'htop', w: 860, h: 580, cap: 'shell' },
   { key: 'services', label: 'Services', path: '/servers/{name}/services', icon: 'preferences-system', w: 960, h: 600 },
+  { key: 'containers', label: 'Containers', path: '/servers/{name}/containers', icon: 'package-x-generic', w: 960, h: 600, cap: 'shell' },
+  { key: 'storage', label: 'Storage', path: '/servers/{name}/storage', icon: 'drive-harddisk', w: 860, h: 640, cap: 'shell' },
   { key: 'desktop', label: 'Remote', path: '/desktop/{name}', icon: 'krdc', w: 1040, h: 660, cap: 'desktop' },
 ]
 
-const patterns = [...homeApps, ...serverApps].map((app) => ({
+/** On a Windows computer's screen, which looks like Windows. */
+export const winApps: (App & { tile?: [IconName, string] })[] = [
+  { key: 'files', label: 'Files', path: '/files/{name}', icon: 'folder', w: 1040, h: 620, many: true, cap: 'files' },
+  { key: 'terminal', label: 'Terminal', path: '/terminal/{name}', icon: '', tile: ['term', '#2B2B2B'], w: 860, h: 520, many: true, cap: 'shell' },
+  { key: 'tasks', label: 'Task manager', path: '/servers/{name}/tasks', icon: '', tile: ['bars', '#1F7A8C'], w: 900, h: 600, cap: 'shell' },
+  { key: 'server', label: 'Monitor', path: '/servers/{name}', icon: '', tile: ['chart', '#1F6FC4'], w: 1040, h: 640 },
+  { key: 'health', label: 'Settings', path: '/servers/{name}/health', icon: '', tile: ['gear', '#6B7785'], w: 980, h: 640 },
+  { key: 'services', label: 'Services', path: '/servers/{name}/services', icon: '', tile: ['cogs', '#8A5A1C'], w: 980, h: 600 },
+]
+
+const patterns = [...homeApps, ...serverApps, ...winApps.filter((a) => !serverApps.some((b) => b.key === a.key))].map((app) => ({
   app, re: new RegExp('^' + app.path.replace('{name}', '([^/]+)') + '$'),
 }))
 

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api } from '@/api/client'
+import { noteWindows } from '@/desk/skin'
 import type { Metrics, Server } from '@/api/types'
 
 const POLL_MS = 5000
@@ -21,6 +22,7 @@ export const useServersStore = defineStore('servers', () => {
     loading.value = true
     try {
       list.value = await api.servers()
+      noteWindows(list.value)
       error.value = null
       updatedAt.value = Date.now()
       const on = list.value.filter((s) => s.online)

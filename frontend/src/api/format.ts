@@ -1,4 +1,4 @@
-import type { Server, SyncJob } from './types'
+import type { Run, Server, SyncJob } from './types'
 
 export function fmtBytes(n: number): string {
   if (!n) return '0 B'
@@ -52,12 +52,19 @@ export const fmtRate = (bytesPerSecond: number) => `${fmtSize(Math.round(bytesPe
 export function problems(s: Server): string[] {
   if (!s.online) return []
   const out: string[] = []
+  const h = s.info.detail?.health
+  if (h?.smart.some((k) => !k.ok)) out.push('A disk is failing')
+  if (h?.read_only.length) out.push(`Can't write to ${h.read_only[0]}`)
+  if (h?.windows?.antivirus_on === 0) out.push('Virus protection is off')
+  if (h?.windows?.firewall === 0) out.push('Firewall is off')
+  if (h?.power && !h.power.mains) out.push(h.power.battery >= 0 ? `On battery, ${h.power.battery}%` : 'On battery')
   const full = s.info.detail?.disks.find((k) => (memPct(k.used, k.total) ?? 0) >= 90)
   if (full) out.push(full.path === '/' ? 'Disk nearly full' : `Disk ${full.path} nearly full`)
   if (s.info.cpu >= 85) out.push('High CPU')
   if ((memPct(s.info.mem_used, s.info.mem_total) ?? 0) >= 95) out.push('Memory nearly full')
   if ((s.info.detail?.temp ?? 0) >= 85) out.push('Running hot')
   const failed = s.info.detail?.services?.failed_count ?? 0
+  if ((h?.failed_logins ?? 0) >= 50) out.push(`${h!.failed_logins} failed sign-ins`)
   if (failed) out.push(`${failed} failed ${failed === 1 ? 'service' : 'services'}`)
   return out
 }
@@ -82,4 +89,27 @@ export function syncProgress(r: NonNullable<SyncJob['run']>): string {
   if (r.phase === 'waiting') return 'Waiting for another job to finish…'
   if (r.phase === 'comparing') return 'Comparing the two folders…'
   return `Copying file ${Math.min(r.files + 1, r.total_files)} of ${r.total_files} · ${fmtSize(r.bytes)} of ${fmtSize(r.total_bytes)}`
+}
+
+export function runChip(s: Run['status']): { state: 'online' | 'warn' | 'offline' | 'syncing'; label: string } {
+  switch (s) {
+    case 'ok': return { state: 'online', label: 'Done' }
+    case 'running': return { state: 'syncing', label: 'Running' }
+    case 'failed': return { state: 'warn', label: 'Failed' }
+    case 'stopped': return { state: 'offline', label: 'Stopped' }
+    default: return { state: 'offline', label: 'Cut short' }
+  }
+}
+
+export function fmtTook(from: string, to: string): string {
+  const s = Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 1000))
+  return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
+}
+
+export function fmtSchedule(s: string): string {
+  const [kind, a, b, c] = s.split(':')
+  if (kind === 'every') return Number(a) % 60 === 0 ? (a === '60' ? 'Every hour' : `Every ${Number(a) / 60} hours`) : `Every ${a} minutes`
+  if (kind === 'daily') return `Every day at ${a}:${b}`
+  if (kind === 'weekly') return `Every ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][Number(a)]} at ${b}:${c}`
+  return 'Only when you press Run'
 }

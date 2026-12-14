@@ -24,18 +24,11 @@ type Config struct {
 	AdminPassword string // used only to create the first owner account
 	TLSCert       string
 	TLSKey        string
+	NotifyURL     string
+	HTTPS         string         // port of the HTTPS side; "" = none
 	DevOrigins    bool           // allow the Vite dev server's origin on WebSockets
 	PublicURLs    []string       // how agents and browsers reach this hub, e.g. http://192.168.1.10:8080
 	Allow         []netip.Prefix // client networks allowed to talk to the hub
-}
-
-// AgentHubs turns the public URLs into agent connect URLs (ws/wss).
-func (c *Config) AgentHubs() []string {
-	var out []string
-	for _, u := range c.PublicURLs {
-		out = append(out, "ws"+strings.TrimPrefix(u, "http")+"/agent/v1/connect")
-	}
-	return out
 }
 
 func Load() (*Config, error) {
@@ -46,6 +39,8 @@ func Load() (*Config, error) {
 	flag.StringVar(&c.TLSKey, "tls-key", env("LABHUB_TLS_KEY", ""), "TLS key file")
 	flag.BoolVar(&c.DevOrigins, "dev", os.Getenv("LABHUB_DEV") == "1", "development mode")
 	flag.StringVar(&c.AgentDir, "agent-dir", env("LABHUB_AGENT_DIR", "./bin/agents"), "folder with agent binaries for the installer")
+	flag.StringVar(&c.NotifyURL, "notify-url", env("LABHUB_NOTIFY_URL", ""), "also send alerts here, as plain text (e.g. an ntfy topic)")
+	flag.StringVar(&c.HTTPS, "https", env("LABHUB_HTTPS", "auto"), "port for HTTPS with labhub's own certificate, or off (auto: 8443, if other computers can connect)")
 	publicURL := flag.String("public-url", env("LABHUB_PUBLIC_URL", ""), "comma-separated base URLs agents use to reach this hub, most preferred first")
 	allow := flag.String("allow", env("LABHUB_ALLOW", DefaultAllow), "comma-separated client networks (CIDR) allowed to connect")
 	flag.Parse()
@@ -77,6 +72,15 @@ func Load() (*Config, error) {
 	c.AdminPassword = os.Getenv("LABHUB_ADMIN_PASSWORD")
 	if c.AgentToken != "" && len(c.AgentToken) < 16 {
 		return nil, errors.New("LABHUB_AGENT_TOKEN, if set, must be 16+ characters")
+	}
+	if c.HTTPS == "auto" {
+		c.HTTPS = "8443"
+		if local := !strings.Contains(","+c.Listen, ",:") && !strings.Contains(c.Listen, "0.0.0.0"); local {
+			c.HTTPS = ""
+		}
+	}
+	if c.HTTPS == "off" || c.TLSCert != "" {
+		c.HTTPS = ""
 	}
 	if (c.TLSCert == "") != (c.TLSKey == "") {
 		return nil, errors.New("set both -tls-cert and -tls-key, or neither")

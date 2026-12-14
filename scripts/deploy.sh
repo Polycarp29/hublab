@@ -24,6 +24,7 @@ npm run build
 step "Testing and building the hub and agents"
 cd "$root/backend"
 go vet ./...
+GOOS=windows go vet ./cmd/labhub-agent
 go test ./...
 new=$bin/.new
 rm -rf "$new"
@@ -32,7 +33,13 @@ go build -o "$new/labhub-api" ./cmd/labhub-api
 go build -o "$new/labhub-agent" ./cmd/labhub-agent
 for arch in amd64 arm64; do
   CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags '-s -w' -o "$new/agents/labhub-agent-linux-$arch" ./cmd/labhub-agent
+  CGO_ENABLED=0 GOOS=windows GOARCH=$arch go build -trimpath -ldflags '-s -w' -o "$new/agents/labhub-agent-windows-$arch.exe" ./cmd/labhub-agent
 done
+
+# Phones need the app signed with the same key every time, so it is kept with the data.
+if ! LABHUB_DATA=$data "$root/scripts/android.sh" "$new/agents/labhub.apk"; then
+  echo "(no Android app this time; the rest goes on)"
+fi
 
 step "Backing up"
 mkdir -p "$data/backups/deploy"
@@ -49,7 +56,7 @@ echo "database: $db"
 old=$bin/previous
 rm -rf "$old"
 mkdir -p "$old"
-files=(labhub-api labhub-agent agents/labhub-agent-linux-amd64 agents/labhub-agent-linux-arm64)
+files=(labhub-api labhub-agent agents/labhub-agent-linux-amd64 agents/labhub-agent-linux-arm64 agents/labhub-agent-windows-amd64.exe agents/labhub-agent-windows-arm64.exe agents/labhub.apk)
 mkdir -p "$bin/agents" "$old/agents"
 for f in "${files[@]}"; do [ ! -f "$bin/$f" ] || cp -p "$bin/$f" "$old/$f"; done
 

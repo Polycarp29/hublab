@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import FileGlyph from './FileGlyph.vue'
 import LhIcon from './LhIcon.vue'
 import { api } from '@/api/client'
+import { isWindowsName } from '@/desk/skin'
 import type { Listing } from '@/api/types'
 
 // Choose a folder on a server by clicking through it: the one on screen is the one chosen.
@@ -16,12 +17,13 @@ const error = ref('')
 const newName = ref('')
 let seq = 0
 
+const win = computed(() => isWindowsName(props.server))
 const join = (dir: string, n: string) => dir === '/' ? `/${n}` : `${dir}/${n}`
-const folders = computed(() => (listing.value?.entries ?? []).filter((e) => e.type === 'dir' && !e.name.startsWith('.'))
+const folders = computed(() => (listing.value?.entries ?? []).filter((e) => e.type === 'dir' && !(e.hidden ?? (!win.value && e.name.startsWith('.'))))
   .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })))
 const crumbs = computed(() => {
   const parts = (listing.value?.path ?? '').split('/').filter(Boolean)
-  return [{ label: '/', path: '/' }, ...parts.map((p, i) => ({ label: p, path: '/' + parts.slice(0, i + 1).join('/') }))]
+  return [{ label: win.value ? 'This PC' : '/', path: '/' }, ...parts.map((p, i) => ({ label: p, path: '/' + parts.slice(0, i + 1).join('/') }))]
 })
 
 async function go(to: string) {
@@ -80,7 +82,7 @@ watch(() => props.server, (now, before) => {
       <li v-if="!folders.length" class="muted note">No folders inside this one.</li>
     </ul>
     <p v-else-if="!error" class="muted note">Loading…</p>
-    <div v-if="canCreate && listing" class="new">
+    <div v-if="canCreate && listing && !(win && listing.path === '/')" class="new">
       <input v-model="newName" class="field" aria-label="New folder name" placeholder="New folder name" autocomplete="off" spellcheck="false" @keydown.enter.prevent="create">
       <button type="button" class="btn btn-sm" :disabled="!newName.trim()" @click="create">Make folder</button>
     </div>

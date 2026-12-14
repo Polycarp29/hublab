@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"labhub/internal/auth"
@@ -30,7 +31,14 @@ func (api *API) controlAllowed(w http.ResponseWriter, r *http.Request) (string, 
 		writeErr(w, http.StatusForbidden, "control is turned off for this server, as its terminal is")
 		return "", false
 	}
-	if err := api.gw.Supports(name, proto.FeatureControl); err != nil {
+	feature := proto.FeatureControl
+	if strings.Contains(r.URL.Path, "/containers") {
+		feature = proto.FeatureContainers
+	}
+	if strings.Contains(r.URL.Path, "/storage") {
+		feature = proto.FeatureStorage
+	}
+	if err := api.gw.Supports(name, feature); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return "", false
 	}
@@ -56,6 +64,43 @@ func (api *API) getControl(w http.ResponseWriter, r *http.Request) {
 
 func (api *API) listTasks(w http.ResponseWriter, r *http.Request) {
 	api.ask(w, r, proto.FSReq{Op: proto.FSTasks})
+}
+
+func (api *API) listContainers(w http.ResponseWriter, r *http.Request) {
+	api.ask(w, r, proto.FSReq{Op: proto.FSContainers})
+}
+
+func (api *API) containerStats(w http.ResponseWriter, r *http.Request) {
+	api.ask(w, r, proto.FSReq{Op: proto.FSContainerStats})
+}
+
+func (api *API) containerLogs(w http.ResponseWriter, r *http.Request) {
+	api.ask(w, r, proto.FSReq{Op: proto.FSContainerLogs, Unit: r.URL.Query().Get("container")})
+}
+
+func (api *API) controlContainer(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Container string `json:"container"`
+		Action    string `json:"action"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Container == "" || len(in.Container) > 128 || !slices.Contains([]string{"start", "stop", "restart"}, in.Action) {
+		writeErr(w, http.StatusBadRequest, "say which container, and whether to start, stop or restart it")
+		return
+	}
+	name, ok := api.controlAllowed(w, r)
+	if !ok {
+		return
+	}
+	_, err := api.gw.FSWait(r.Context(), name, proto.FSReq{Op: proto.FSContainerDo, Unit: in.Container, Action: in.Action}, 2*time.Minute)
+	api.auditControl(r, name, fmt.Sprintf("%s container %q", in.Action, in.Container), err)
+	if err != nil {
+		api.filesErr(w, name, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (api *API) auditControl(r *http.Request, name, details string, err error) {

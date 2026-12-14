@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,33 +19,63 @@ import (
 
 	"labhub/internal/agentgw"
 	"labhub/internal/auth"
+	"labhub/internal/lab"
+	"labhub/internal/phones"
 	"labhub/internal/proto"
+	"labhub/internal/runner"
 	"labhub/internal/store"
 	"labhub/internal/syncjobs"
+	"labhub/internal/uptime"
 )
 
 type API struct {
-	store    *store.Store
-	auth     *auth.Service
-	gw       *agentgw.Gateway
-	sync     *syncjobs.Manager
-	web      fs.FS // built frontend (index.html at the root)
-	dev      bool
-	agentDir string         // agent binaries for the installer
-	public   []string       // advertised base URLs (may be empty)
-	allow    []netip.Prefix // client networks allowed in
+	store      *store.Store
+	auth       *auth.Service
+	gw         *agentgw.Gateway
+	sync       *syncjobs.Manager
+	runner     *runner.Manager
+	uptime     *uptime.Watcher
+	web        fs.FS // built frontend (index.html at the root)
+	dev        bool
+	agentDir   string          // agent binaries for the installer
+	public     func() []string // base URLs that work now, best first (may be empty)
+	securePort string          // of HTTPS with our own certificate; "" = none
+	ca         []byte          // who signed that
+	allow      []netip.Prefix  // client networks allowed in
+	pairings   pairings
+	lab        *lab.Lab
+	phoneFiles *phones.Files
+	phoneCache *phones.Cache // nil = nothing is kept
+	router     *phones.Router
+	demo       func(context.Context) error // adds the demo computer
 }
 
-func New(st *store.Store, a *auth.Service, gw *agentgw.Gateway, sync *syncjobs.Manager, web fs.FS, dev bool, agentDir string, public []string, allow []netip.Prefix) *API {
-	return &API{store: st, auth: a, gw: gw, sync: sync, web: web, dev: dev, agentDir: agentDir, public: public, allow: allow}
+func New(st *store.Store, a *auth.Service, gw *agentgw.Gateway, sync *syncjobs.Manager, run *runner.Manager, up *uptime.Watcher, web fs.FS, dev bool, agentDir string, public func() []string, allow []netip.Prefix) *API {
+	return &API{phoneFiles: phones.NewFiles(), store: st, auth: a, gw: gw, sync: sync, runner: run, uptime: up, web: web, dev: dev, agentDir: agentDir, public: public, allow: allow}
 }
+
+// SetSecure says where HTTPS is and which authority signed its certificate. Call before Handler.
+func (api *API) SetSecure(port string, ca []byte) { api.securePort, api.ca = port, ca }
+
+// SetDemo says how to add the demo computer. Call before Handler.
+func (api *API) SetDemo(add func(context.Context) error) { api.demo = add }
 
 func (api *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	req := api.auth.Require
 
 	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": proto.Version})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": proto.Version, "https_port": api.securePort})
+	})
+
+	mux.HandleFunc("GET /labhub-ca.crt", func(w http.ResponseWriter, r *http.Request) {
+		if len(api.ca) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+		w.Header().Set("Content-Disposition", `attachment; filename="labhub-ca.crt"`)
+		w.Write(api.ca)
 	})
 
 	// auth
@@ -64,6 +95,34 @@ func (api *API) Handler() http.Handler {
 	mux.Handle("GET /api/v1/servers/{name}/tasks", req("operator", http.HandlerFunc(api.listTasks)))
 	mux.Handle("POST /api/v1/servers/{name}/tasks/end", req("operator", http.HandlerFunc(api.endTask)))
 	mux.Handle("POST /api/v1/servers/{name}/services", req("operator", http.HandlerFunc(api.controlService)))
+	// devops
+	op := func(pattern string, f http.HandlerFunc) { mux.Handle(pattern, req("operator", f)) }
+	op("GET /api/v1/jobs", api.listJobs)
+	op("POST /api/v1/jobs", api.createJob)
+	op("PUT /api/v1/jobs/{id}", api.updateJob)
+	op("DELETE /api/v1/jobs/{id}", api.deleteJob)
+	op("GET /api/v1/jobs/{id}/env", api.getEnv)
+	op("PUT /api/v1/jobs/{id}/env", api.putEnv)
+	op("GET /api/v1/servers/{name}/git", api.gitInfo)
+	op("POST /api/v1/jobs/{id}/run", api.runJob)
+	op("GET /api/v1/jobs/{id}/runs", api.listRuns)
+	op("GET /api/v1/runs/{id}", api.getRun)
+	op("POST /api/v1/runs/{id}/stop", api.stopRun)
+	mux.Handle("GET /api/v1/checks", req("viewer", http.HandlerFunc(api.listChecks)))
+	op("POST /api/v1/checks", api.saveCheck)
+	op("PUT /api/v1/checks/{id}", api.saveCheck)
+	op("DELETE /api/v1/checks/{id}", api.deleteCheck)
+	mux.Handle("GET /api/v1/servers/{name}/history", req("viewer", http.HandlerFunc(api.history)))
+	mux.Handle("GET /api/v1/alerts", req("viewer", http.HandlerFunc(api.listAlerts)))
+	mux.Handle("GET /api/v1/servers/{name}/containers", req("operator", http.HandlerFunc(api.listContainers)))
+	mux.Handle("POST /api/v1/servers/{name}/containers", req("operator", http.HandlerFunc(api.controlContainer)))
+	mux.Handle("GET /api/v1/servers/{name}/containers/stats", req("operator", http.HandlerFunc(api.containerStats)))
+	mux.Handle("GET /api/v1/servers/{name}/containers/logs", req("operator", http.HandlerFunc(api.containerLogs)))
+	mux.Handle("GET /api/v1/servers/{name}/storage", req("operator", http.HandlerFunc(api.storage)))
+	mux.Handle("POST /api/v1/servers/{name}/storage/clear", req("operator", http.HandlerFunc(api.clearStorage)))
+	mux.Handle("GET /api/v1/servers/{name}/storage/usage", req("operator", http.HandlerFunc(api.usage)))
+	mux.Handle("GET /api/v1/servers/{name}/terminals", req("operator", http.HandlerFunc(api.listTerminals)))
+	mux.Handle("POST /api/v1/servers/{name}/agent/update", req("owner", http.HandlerFunc(api.updateAgent)))
 	mux.Handle("GET /api/v1/servers/{name}/shell", req("operator", http.HandlerFunc(api.shell)))
 	mux.Handle("POST /api/v1/servers/{name}/wake", req("operator", http.HandlerFunc(api.wake)))
 	mux.Handle("PUT /api/v1/servers/{name}/mac", req("owner", http.HandlerFunc(api.setMAC)))
@@ -92,9 +151,27 @@ func (api *API) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/servers/{name}/desktop", req("operator", http.HandlerFunc(api.stopDesktop)))
 
 	// enrollment (phase 2)
+	if api.lab != nil {
+		api.labRoutes(mux)
+	}
+	// phones
+	mux.Handle("GET /api/v1/phones", req("viewer", http.HandlerFunc(api.listPhones)))
+	mux.Handle("POST /api/v1/phones/pair", req("owner", http.HandlerFunc(api.pairPhone)))
+	mux.Handle("DELETE /api/v1/phones/{id}", req("owner", http.HandlerFunc(api.deletePhone)))
+	mux.Handle("POST /api/v1/phones/{id}/ports", req("owner", http.HandlerFunc(api.phonePorts)))
+	mux.HandleFunc("POST /api/v1/phone/enroll", api.enrollPhone)
+	mux.HandleFunc("POST /api/v1/phone/report", api.phoneReport)
+	mux.HandleFunc("POST /api/v1/phone/files/wait", api.phoneWait)
+	mux.HandleFunc("POST /api/v1/phone/job/{job}/done", api.phoneDone)
+	mux.HandleFunc("PUT /api/v1/phone/job/{job}/files/content", api.phoneSends)
+	mux.HandleFunc("GET /api/v1/phone/job/{job}/files/content", api.phoneGets)
+	mux.HandleFunc("GET /api/v1/phone/labhub.apk", api.downloadApp)
+
+	mux.Handle("POST /api/v1/demo", req("owner", http.HandlerFunc(api.addDemo)))
 	mux.Handle("POST /api/v1/enroll-tokens", req("owner", http.HandlerFunc(api.createJoinToken)))
 	mux.HandleFunc("POST /api/v1/agent/enroll", api.enrollAgent)
 	mux.HandleFunc("GET /api/v1/agent/install.sh", api.installScript)
+	mux.HandleFunc("GET /api/v1/agent/install.ps1", api.installWindows)
 	mux.HandleFunc("GET /api/v1/agent/download/{arch}", api.downloadAgent)
 
 	// audit + users
@@ -252,6 +329,7 @@ type serverView struct {
 	MAC         string     `json:"mac"`          // set by an owner, may be empty
 	WakeMACs    []string   `json:"wake_macs"`    // what "power on" would wake; empty = not possible yet
 	DesktopKeep bool       `json:"desktop_keep"` // leave the remote desktop running when nobody is connected
+	AgentUpdate string     `json:"agent_update"` // "", "waiting" or "manual"
 	Info        proto.Info `json:"info"`
 }
 
@@ -286,6 +364,7 @@ func (api *API) merge(row store.ServerRow, live map[string]agentgw.Status) serve
 	v := serverView{Name: row.Name, LastSeen: rfc3339(row.LastSeenAt), Tags: splitTags(row.Tags), Caps: splitTags(row.Caps), MAC: row.MAC, DesktopKeep: row.DesktopKeep}
 	if st, ok := live[row.Name]; ok {
 		v.Online, v.Sessions, v.Info = true, st.Sessions, st.Info
+		v.AgentUpdate = api.gw.AgentUpdate(st.Info)
 	} else {
 		json.Unmarshal([]byte(row.InfoJSON), &v.Info) // last known info
 	}
@@ -309,6 +388,44 @@ func (api *API) listServices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, json.RawMessage(b))
+}
+
+var termID = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
+// listTerminals: this person's, still running on a server.
+func (api *API) listTerminals(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	row, err := api.store.GetServer(r.Context(), name)
+	if err != nil || !row.HasCap("shell") {
+		writeErr(w, http.StatusForbidden, "shell access is turned off for this server")
+		return
+	}
+	mine := []proto.Term{}
+	if api.gw.Supports(name, proto.FeatureTerms) == nil {
+		b, err := api.gw.FS(r.Context(), name, proto.FSReq{Op: proto.FSTerms})
+		if err != nil {
+			api.filesErr(w, name, err)
+			return
+		}
+		var all []proto.Term
+		json.Unmarshal(b, &all)
+		for _, t := range all {
+			if t.Owner == auth.UserFrom(r.Context()).Username {
+				mine = append(mine, t)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, mine)
+}
+
+func (api *API) updateAgent(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := api.gw.UpdateAgent(name); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	api.audit(r, auth.UserFrom(r.Context()).Username, name, "agent", "Updated the agent")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (api *API) shell(w http.ResponseWriter, r *http.Request) {
@@ -339,7 +456,11 @@ func (api *API) shell(w http.ResponseWriter, r *http.Request) {
 	rows, _ := strconv.ParseUint(r.URL.Query().Get("rows"), 10, 16)
 	start := time.Now()
 	api.audit(r, u.Username, name, "shell", "Opened shell")
-	err = api.gw.Shell(name, conn, uint16(cols), uint16(rows))
+	term := r.URL.Query().Get("term")
+	if !termID.MatchString(term) || api.gw.Supports(name, proto.FeatureTerms) != nil {
+		term = ""
+	}
+	err = api.gw.Shell(name, conn, uint16(cols), uint16(rows), term, u.Username)
 	if err != nil {
 		log.Printf("shell %s@%s: %v", u.Username, name, err)
 	}

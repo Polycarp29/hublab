@@ -40,9 +40,18 @@ export const icons = {
   eye: "<path d=\"M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z\"></path><circle cx=\"12\" cy=\"12\" r=\"3\"></circle>",
   minus: "<path d=\"M5 12h14\"></path>",
   windows: "<rect x=\"3\" y=\"4\" width=\"12\" height=\"10\" rx=\"1.5\"></rect><path d=\"M18 9h1.5A1.5 1.5 0 0 1 21 10.5v8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 9 18.5V17\"></path>",
+  bell: "<path d=\"M18 9a6 6 0 1 0-12 0c0 6-2.5 7-2.5 7h17S18 15 18 9\"></path><path d=\"M10 20a2 2 0 0 0 4 0\"></path>",
   up: "<path d=\"M12 20V5\"></path><path d=\"M6 11l6-6 6 6\"></path>",
   panel: "<rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"></rect><path d=\"M9 4v16\"></path>",
   columns: "<path d=\"M4 6h6\"></path><path d=\"M4 12h6\"></path><path d=\"M4 18h6\"></path><path d=\"M14 6h6\"></path><path d=\"M14 12h6\"></path><path d=\"M14 18h6\"></path>",
+  trash: "<path d=\"M4 7h16\"></path><path d=\"M9 7V4h6v3\"></path><path d=\"M6 7l1 14h10l1-14\"></path><path d=\"M10 11v6M14 11v6\"></path>",
+  play: "<path d=\"M7 4v16l13-8z\"></path>",
+  phone: "<rect x=\"7\" y=\"2\" width=\"10\" height=\"20\" rx=\"2.5\"></rect><path d=\"M11 18.5h2\"></path>",
+  chart: "<path d=\"M4 20V4\"></path><path d=\"M4 20h16\"></path><path d=\"M7 15l4-5 3 3 5-7\"></path>",
+  bars: "<path d=\"M5 20v-8\"></path><path d=\"M12 20V5\"></path><path d=\"M19 20v-11\"></path>",
+  gear: "<circle cx=\"12\" cy=\"12\" r=\"3.5\"></circle><path d=\"M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1\"></path>",
+  cogs: "<circle cx=\"9\" cy=\"10\" r=\"4\"></circle><circle cx=\"17\" cy=\"17\" r=\"3\"></circle><path d=\"M9 3v3M9 14v3M2 10h3M13 10h3M17 12v2M17 20v2\"></path>",
+  wifi: "<path d=\"M2 9a15 15 0 0 1 20 0M5.5 13a10 10 0 0 1 13 0M9 16.5a5 5 0 0 1 6 0M12 20h.01\"></path>",
 } as const
 
 export type IconName = keyof typeof icons

@@ -288,6 +288,12 @@ func (s *Store) AddAudit(ctx context.Context, e Event) error {
 	return err
 }
 
+// PruneAudit forgets events older than age, and the oldest beyond most.
+func (s *Store) PruneAudit(ctx context.Context, age time.Duration, most int) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM audit WHERE at < ? OR id <= (SELECT COALESCE(MAX(id), 0) - ? FROM audit)`, time.Now().Add(-age).Unix(), most)
+	return err
+}
+
 type AuditFilter struct {
 	Limit  int
 	Before int64 // id cursor: return events with id < Before

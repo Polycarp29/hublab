@@ -1,9 +1,12 @@
+//go:build linux
+
 package main
 
 import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 )
 
 func TestUnitAllowed(t *testing.T) {
@@ -28,6 +31,13 @@ func TestSignalTask(t *testing.T) {
 	}
 	go cmd.Wait()
 	p, ok := readProc(cmd.Process.Pid)
+	for range 50 { // until it has become sleep
+		if ok && p.name == "sleep" && !p.kernel {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+		p, ok = readProc(cmd.Process.Pid)
+	}
 	if !ok {
 		t.Fatal("not found")
 	}

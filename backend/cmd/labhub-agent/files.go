@@ -25,9 +25,21 @@ const (
 
 var errRange = errors.New("the file is shorter than that")
 
-var errNotFile = errors.New("not a regular file")
+var (
+	errProtected    = errors.New("labhub won't touch this: the server or labhub itself depends on it")
+	errNotMine      = errors.New("this belongs to another user, and labhub isn't allowed to control it on this server")
+	errChanged      = errors.New("that program has already ended")
+	errPrivate      = errors.New("this is where labhub keeps deployed apps; it isn't open to browsing")
+	errNotInstalled = errors.New("remote desktop isn't installed on this server")
+	errNoContainers = errors.New("Docker isn't installed on this server")
+)
 
-var transferClient = &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: dialHub}}
+func readFile(path string) string {
+	b, _ := os.ReadFile(path)
+	return string(b)
+}
+
+var errNotFile = errors.New("not a regular file")
 
 // handleFS runs one file operation with the agent user's own permissions.
 func (a *agent) handleFS(id string, req proto.FSReq) {
@@ -47,53 +59,40 @@ func (a *agent) handleFS(id string, req proto.FSReq) {
 }
 
 func (a *agent) doFS(req proto.FSReq) (any, error) {
-	switch req.Op {
-	case proto.FSControl:
-		return control(), nil
-	case proto.FSTasks:
-		return listTasks(), nil
-	case proto.FSTaskEnd:
-		return a.endTask(req)
-	case proto.FSServiceDo:
-		return nil, controlService(req)
-	case proto.FSServices:
-		list, err := listServices()
-		if err != nil {
-			return nil, errors.New("this server has no systemd services to show")
-		}
-		return list, nil
-	case proto.FSDesktopStart:
-		return nil, desk.start(req.Keep)
-	case proto.FSDesktopOpen:
-		return nil, a.openDesktop(req.Transfer)
-	case proto.FSDesktopKeep:
-		desk.setKeep(req.Keep)
-		return nil, nil
-	case proto.FSDesktopStop:
-		desk.stop()
-		return nil, nil
+	if err := mayBrowse(req); err != nil {
+		return nil, err
+	}
+	if req.Op == proto.FSTerms {
+		return terms.list(), nil
+	}
+	if out, err, done := a.platformFS(req); done {
+		return out, err
 	}
 	if req.Op == proto.FSList && req.Path == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			home = "/"
-		}
-		req.Path = home
+		req.Path = homePath()
 	}
-	if !filepath.IsAbs(req.Path) {
-		return nil, errors.New("the path must start with /")
+	if out := listRoot(req); out != nil {
+		return out, nil
 	}
-	path := filepath.Clean(req.Path)
+	path, err := localPath(req.Path)
+	if err != nil {
+		return nil, err
+	}
+	req.Path = path
 	switch req.Op {
 	case proto.FSList:
-		return listDir(path)
+		out, err := listDir(path)
+		if out != nil {
+			out.Path = wirePath(path)
+		}
+		return out, err
 	case proto.FSMkdir:
 		return nil, os.Mkdir(path, 0o777) // the umask applies
 	case proto.FSRename:
-		if !filepath.IsAbs(req.To) {
-			return nil, errors.New("the path must start with /")
+		to, err := localPath(req.To)
+		if err != nil {
+			return nil, err
 		}
-		to := filepath.Clean(req.To)
 		if _, err := os.Lstat(to); err == nil {
 			return nil, fs.ErrExist
 		}
@@ -133,7 +132,7 @@ func listDir(path string) (*proto.FSListing, error) {
 		if err != nil {
 			continue // deleted meanwhile
 		}
-		e := proto.FSEntry{Name: d.Name(), Link: fi.Mode()&fs.ModeSymlink != 0, Mode: fi.Mode().String()}
+		e := proto.FSEntry{Name: d.Name(), Link: fi.Mode()&fs.ModeSymlink != 0, Mode: fi.Mode().String(), Hidden: hiddenFile(fi)}
 		if e.Link {
 			if target, err := os.Stat(filepath.Join(path, d.Name())); err == nil {
 				fi = target
@@ -231,7 +230,7 @@ func (a *agent) receiveFile(path string, overwrite bool, transfer string) (err e
 		f.Close()
 		os.Remove(tmp) // already gone after a successful rename
 	}()
-	if mode != 0 {
+	if mode != 0 && keepsModes {
 		if err := f.Chmod(mode); err != nil {
 			return err
 		}
@@ -278,7 +277,7 @@ func (a *agent) transferHTTP(method, transfer string, body io.ReadCloser, size i
 	if body != nil {
 		req.ContentLength = size
 	}
-	resp, err := transferClient.Do(req)
+	resp, err := hubClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -291,11 +290,16 @@ func (a *agent) transferHTTP(method, transfer string, body io.ReadCloser, size i
 
 // fsError turns an error into a message for people and an HTTP-style status.
 func fsError(err error) (string, int) {
+	if msg, code, ok := platformError(err); ok {
+		return msg, code
+	}
 	switch {
 	case errors.Is(err, errNotInstalled):
 		return err.Error(), proto.CodeNotInstalled
-	case errors.Is(err, errProtected), errors.Is(err, errNotMine):
+	case errors.Is(err, errPrivate), errors.Is(err, errProtected), errors.Is(err, errNotMine):
 		return err.Error(), http.StatusForbidden
+	case errors.Is(err, errNoContainers):
+		return err.Error(), http.StatusNotFound
 	case errors.Is(err, errChanged):
 		return err.Error(), http.StatusGone
 	case errors.Is(err, errRange):

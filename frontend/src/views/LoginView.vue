@@ -2,6 +2,7 @@
 import { nextTick, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import LhWallpaper from '@/components/LhWallpaper.vue'
+import SecureNote from '@/components/SecureNote.vue'
 import LhIcon from '@/components/LhIcon.vue'
 import LhButton from '@/components/LhButton.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -99,6 +100,7 @@ function back() {
         <button type="button" class="link" @click="back">Back</button>
       </form>
     </main>
+    <SecureNote />
     <p class="note"><LhIcon name="lock" :size="15" />Reachable only over your private network</p>
   </div>
 </template>

@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import FileGlyph from './FileGlyph.vue'
 import LhIcon from './LhIcon.vue'
 import { api } from '@/api/client'
+import { isWindowsName } from '@/desk/skin'
 
 // One folder and, once opened, the folders inside it.
 const props = defineProps<{ server: string; path: string; label: string; current: string; hidden: boolean; rev: number }>()
@@ -12,9 +13,10 @@ const open = ref(false)
 const names = ref<string[] | null>(null)
 const failed = ref(false)
 let seq = 0
+let hid = new Set<string>()
 
 const join = (n: string) => props.path === '/' ? `/${n}` : `${props.path}/${n}`
-const shown = computed(() => (names.value ?? []).filter((n) => props.hidden || !n.startsWith('.')))
+const shown = computed(() => (names.value ?? []).filter((n) => props.hidden || !hid.has(n)))
 
 async function load() {
   const mine = ++seq
@@ -22,6 +24,7 @@ async function load() {
     const l = await api.files(props.server, props.path)
     if (mine !== seq) return
     // Links are left out: they could lead round in circles.
+    hid = new Set(l.entries.filter((e) => e.hidden ?? (!isWindowsName(props.server) && e.name.startsWith('.'))).map((e) => e.name))
     names.value = l.entries.filter((e) => e.type === 'dir' && !e.link).map((e) => e.name).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
     failed.value = false
   } catch {

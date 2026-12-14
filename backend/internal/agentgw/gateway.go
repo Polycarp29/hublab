@@ -10,10 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -28,9 +32,11 @@ const historyLen = 360 // one hour at one point per 10 s
 var ErrOffline = errors.New("server is not connected")
 
 type Gateway struct {
-	token string
-	store *store.Store
-	hubs  []string // advertised agent URLs, pushed to agents on connect
+	token          string
+	store          *store.Store
+	hubs           func() []string // base URLs agents can use now, best first
+	builds         builds
+	securePort, ca string
 
 	mu        sync.Mutex
 	agents    map[string]*agent
@@ -56,7 +62,14 @@ type session struct {
 	writeMu sync.Mutex
 	done    chan struct{}
 	once    sync.Once
+	why     atomic.Int32 // the WebSocket close code to give the browser
 }
+
+// Close codes for terminals. 1000 = the shell has ended.
+const (
+	closeLost  = 4000 // the connection failed; the terminal may well still be running
+	closeTaken = 4002 // opened somewhere else
+)
 
 func (s *session) write(kind int, data []byte) error {
 	s.writeMu.Lock()
@@ -70,15 +83,45 @@ func (s *session) end() { s.once.Do(func() { close(s.done) }) }
 type history struct {
 	t        []int64
 	cpu, mem []float64
-	rx, tx   []float64 // network, bytes per second
+	rx, tx   []float64    // network, bytes per second
+	sum      store.Metric // of this five minutes
+	n        float64
 }
 
-func New(token string, st *store.Store, hubs []string) *Gateway {
-	return &Gateway{token: token, store: st, hubs: hubs, agents: map[string]*agent{}, hist: map[string]*history{}, transfers: map[string]*transfer{}}
+func New(token string, st *store.Store, hubs func() []string, agentDir string) *Gateway {
+	return &Gateway{builds: builds{dir: agentDir, m: map[string]build{}}, token: token, store: st, hubs: hubs, agents: map[string]*agent{}, hist: map[string]*history{}, transfers: map[string]*transfer{}}
 }
 
-// Hubs returns the advertised agent URLs (may be empty).
-func (g *Gateway) Hubs() []string { return g.hubs }
+// Hubs returns the agent URLs to use now (may be empty).
+func (g *Gateway) Hubs() []string {
+	var out []string
+	for _, u := range g.hubs() {
+		out = append(out, "ws"+strings.TrimPrefix(u, "http")+"/agent/v1/connect")
+	}
+	return out
+}
+
+// SetSecure adds the HTTPS side: its port, and who signed its certificate.
+func (g *Gateway) SetSecure(port, ca string) { g.securePort, g.ca = port, ca }
+
+// sendHubs tells an agent where to find the hub from now on.
+func (g *Gateway) sendHubs(a *agent, info proto.Info) {
+	m := proto.Msg{Type: proto.TypeHubs, Hubs: g.Hubs()}
+	if len(m.Hubs) == 0 {
+		return
+	}
+	if g.securePort != "" && slices.Contains(info.Features, proto.FeatureTLS) {
+		var secure []string
+		for _, h := range m.Hubs {
+			if u, err := url.Parse(h); err == nil && u.Scheme == "ws" {
+				u.Scheme, u.Host = "wss", net.JoinHostPort(u.Hostname(), g.securePort)
+				secure = append(secure, strings.ToLower(u.String()))
+			}
+		}
+		m.Hubs, m.CA = append(secure, m.Hubs...), g.ca
+	}
+	a.send(m)
+}
 
 func (a *agent) send(m proto.Msg) error {
 	a.writeMu.Lock()
@@ -142,9 +185,6 @@ func (g *Gateway) HandleAgent(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	if len(g.hubs) > 0 {
-		a.send(proto.Msg{Type: proto.TypeHubs, Hubs: g.hubs})
-	}
 
 	defer func() {
 		close(stopPing)
@@ -176,6 +216,12 @@ func (g *Gateway) HandleAgent(w http.ResponseWriter, r *http.Request) {
 				a.mu.Lock()
 				a.info = *m.Info
 				a.mu.Unlock()
+				if m.Type == proto.TypeHello {
+					g.sendHubs(a, *m.Info)
+				}
+				if m.Type == proto.TypeHello && g.AgentUpdate(*m.Info) == "waiting" {
+					g.offerUpdate(a, *m.Info, false)
+				}
 				g.record(name, *m.Info)
 				basic := *m.Info
 				basic.Detail = nil // only of use while it is fresh
@@ -201,6 +247,10 @@ func (g *Gateway) HandleAgent(w http.ResponseWriter, r *http.Request) {
 			}
 		case proto.TypeClose:
 			if s := a.get(m.Session); s != nil {
+				s.why.Store(1000)
+				if m.Code == proto.CodeTaken {
+					s.why.Store(closeTaken)
+				}
 				if m.Error != "" {
 					s.write(websocket.BinaryMessage, []byte("\r\n[labhub] "+m.Error+"\r\n"))
 				}
@@ -259,6 +309,32 @@ func (g *Gateway) record(name string, info proto.Info) {
 		rx, tx = d.NetRx, d.NetTx
 	}
 	h.rx, h.tx = append(h.rx, float64(int64(rx))), append(h.tx, float64(int64(tx)))
+	disk := 0.0
+	if d := info.Detail; d != nil {
+		for _, k := range d.Disks {
+			if k.Total > 0 {
+				disk = max(disk, 100*float64(k.Used)/float64(k.Total))
+			}
+		}
+	}
+	if t := time.Now().Unix() / 300 * 300; h.sum.T != t {
+		if h.n > 0 {
+			m := h.sum
+			m.CPU, m.Mem, m.Rx, m.Tx = m.CPU/h.n, m.Mem/h.n, m.Rx/h.n, m.Tx/h.n
+			go func() {
+				if err := g.store.AddMetric(context.Background(), name, m); err != nil {
+					log.Printf("metrics: %v", err)
+				}
+			}()
+		}
+		h.sum, h.n = store.Metric{T: t}, 0
+	}
+	h.sum.CPU += info.CPU
+	h.sum.Mem += mem
+	h.sum.Disk = max(h.sum.Disk, disk)
+	h.sum.Rx += rx
+	h.sum.Tx += tx
+	h.n++
 	if n := len(h.t); n > historyLen {
 		h.t, h.cpu, h.mem = h.t[n-historyLen:], h.cpu[n-historyLen:], h.mem[n-historyLen:]
 		h.rx, h.tx = h.rx[n-historyLen:], h.tx[n-historyLen:]
@@ -331,7 +407,8 @@ func (g *Gateway) Names() []string {
 //
 // Browser -> hub: JSON text frames {"t":"data","d":"..."} / {"t":"resize","c":N,"r":N}
 // Hub -> browser: raw terminal output as binary frames.
-func (g *Gateway) Shell(name string, browser *websocket.Conn, cols, rows uint16) error {
+// With term, the terminal carries on when the browser leaves, for owner to come back to.
+func (g *Gateway) Shell(name string, browser *websocket.Conn, cols, rows uint16, term, owner string) error {
 	g.mu.Lock()
 	a := g.agents[name]
 	g.mu.Unlock()
@@ -341,6 +418,10 @@ func (g *Gateway) Shell(name string, browser *websocket.Conn, cols, rows uint16)
 
 	id := newID()
 	s := &session{browser: browser, done: make(chan struct{})}
+	s.why.Store(1000)
+	if term != "" {
+		s.why.Store(closeLost)
+	}
 	a.mu.Lock()
 	a.sessions[id] = s
 	a.mu.Unlock()
@@ -351,7 +432,7 @@ func (g *Gateway) Shell(name string, browser *websocket.Conn, cols, rows uint16)
 		a.send(proto.Msg{Type: proto.TypeClose, Session: id})
 	}()
 
-	if err := a.send(proto.Msg{Type: proto.TypeOpen, Session: id, Cols: cols, Rows: rows}); err != nil {
+	if err := a.send(proto.Msg{Type: proto.TypeOpen, Session: id, Cols: cols, Rows: rows, Term: term, Owner: owner}); err != nil {
 		return err
 	}
 
@@ -373,6 +454,8 @@ func (g *Gateway) Shell(name string, browser *websocket.Conn, cols, rows uint16)
 				if a.send(proto.Msg{Type: proto.TypeData, Session: id, Data: []byte(m.D)}) != nil {
 					return
 				}
+			case "kill":
+				a.send(proto.Msg{Type: proto.TypeKill, Session: id})
 			case "resize":
 				if m.C > 0 && m.R > 0 {
 					a.send(proto.Msg{Type: proto.TypeResize, Session: id, Cols: m.C, Rows: m.R})
@@ -382,7 +465,7 @@ func (g *Gateway) Shell(name string, browser *websocket.Conn, cols, rows uint16)
 	}()
 
 	<-s.done
-	s.write(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "session ended"))
+	s.write(websocket.CloseMessage, websocket.FormatCloseMessage(int(s.why.Load()), "session ended"))
 	return nil
 }
 

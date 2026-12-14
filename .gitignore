@@ -9,6 +9,8 @@ data/
 agent.json
 *.pem
 *.key
+*.keystore
+*.keystore.pass
 
 # Built or downloaded
 bin/

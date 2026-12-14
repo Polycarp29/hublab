@@ -63,6 +63,7 @@ func (a *agent) sendTree(dir, transfer string) error {
 				return nil
 			}
 			rel, err := filepath.Rel(dir, p)
+			rel = filepath.ToSlash(rel)
 			if err != nil || !utf8.ValidString(rel) {
 				skipped++
 				return nil
@@ -71,7 +72,7 @@ func (a *agent) sendTree(dir, transfer string) error {
 			if err != nil {
 				return nil
 			}
-			return enc.Encode(proto.TreeEntry{Path: rel, Size: fi.Size(), MTime: fi.ModTime().Unix(), Mode: uint32(fi.Mode().Perm())})
+			return enc.Encode(proto.TreeEntry{Path: rel, Size: fi.Size(), MTime: fi.ModTime().Unix(), Mode: fileMode(fi)})
 		})
 		if err == nil {
 			err = enc.Encode(proto.TreeEntry{End: true, Skipped: skipped})
@@ -89,7 +90,19 @@ func (a *agent) sendTree(dir, transfer string) error {
 	return resp.Body.Close()
 }
 
+// fileMode is what a file's permissions would be on Linux.
+func fileMode(fi fs.FileInfo) uint32 {
+	if !keepsModes {
+		return 0o644
+	}
+	return uint32(fi.Mode().Perm())
+}
+
 func openInside(dir, rel string) (*os.File, int64, error) {
+	rel, err := syncName(rel)
+	if err != nil {
+		return nil, 0, err
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, 0, err
@@ -157,7 +170,11 @@ func (a *agent) syncPut(req proto.FSReq) error {
 		return err
 	}
 	defer root.Close()
-	rel := filepath.Clean(req.To)
+	rel, err := syncName(req.To)
+	if err != nil {
+		return err
+	}
+	rel = filepath.Clean(rel)
 	if fi, err := root.Lstat(rel); err == nil && !fi.Mode().IsRegular() {
 		return errNotFile // never replace a folder or a symlink
 	}
@@ -183,8 +200,10 @@ func (a *agent) syncPut(req proto.FSReq) error {
 	if _, err := io.Copy(f, resp.Body); err != nil {
 		return err
 	}
-	if err := f.Chmod(fs.FileMode(req.Mode) & 0o777); err != nil {
-		return err
+	if keepsModes {
+		if err := f.Chmod(fs.FileMode(req.Mode) & 0o777); err != nil {
+			return err
+		}
 	}
 	if err := f.Sync(); err != nil {
 		return err

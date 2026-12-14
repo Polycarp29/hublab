@@ -14,17 +14,23 @@ const emit = defineEmits<{ 'update:hover': [i: number | null] }>()
 
 const W = 600, H = 160
 const y = (v: number) => H - 5 - (Math.max(0, Math.min(100, v)) / 100) * (H - 10)
-const x = (i: number) => (props.values.length < 2 ? 0 : (i * W) / (props.values.length - 1))
+// By time, so that hours when the server was off take up their space.
+const span = computed(() => Math.max(1, (props.t[props.t.length - 1] ?? 0) - (props.t[0] ?? 0)))
+const part = (i: number) => props.t.length === props.values.length ? (props.t[i]! - props.t[0]!) / span.value : i / Math.max(1, props.values.length - 1)
+const x = (i: number) => part(i) * W
 
 const line = computed(() => props.values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' '))
 const area = computed(() => props.values.length > 1 ? `0,${H - 5} ${line.value} ${W},${H - 5}` : '')
 const current = computed(() => props.values.length ? Math.round(props.values[props.values.length - 1]!) : null)
 
-const clock = (s: number) => new Date(s * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+const long = computed(() => props.t.length > 1 && props.t[props.t.length - 1]! - props.t[0]! > 36 * 3600)
+const clock = (s: number) => long.value
+  ? new Date(s * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  : new Date(s * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 const ticks = computed(() => {
   const n = props.t.length
   if (n < 2) return []
-  return [props.t[0]!, props.t[Math.floor(n / 2)]!, props.t[n - 1]!].map(clock)
+  return [props.t[0]!, (props.t[0]! + props.t[n - 1]!) / 2, props.t[n - 1]!].map(clock)
 })
 
 const tip = computed(() => {
@@ -32,11 +38,11 @@ const tip = computed(() => {
   if (i == null || i < 0 || i >= props.values.length) return null
   const n = props.values.length
   return {
-    left: n < 2 ? 0 : (i / (n - 1)) * 100,
+    left: n < 2 ? 0 : part(i) * 100,
     top: (y(props.values[i]!) / H) * 100,
     value: Math.round(props.values[i]!),
     time: props.t[i] ? clock(props.t[i]!) : '',
-    flip: i > n * 0.6,
+    flip: part(i) > 0.6,
   }
 })
 
@@ -44,8 +50,10 @@ function onMove(e: MouseEvent) {
   const n = props.values.length
   if (n < 2) return
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  const i = Math.round(((e.clientX - r.left) / r.width) * (n - 1))
-  emit('update:hover', Math.max(0, Math.min(n - 1, i)))
+  const at = (e.clientX - r.left) / r.width
+  let best = 0
+  for (let i = 1; i < n; i++) if (Math.abs(part(i) - at) < Math.abs(part(best) - at)) best = i
+  emit('update:hover', best)
 }
 </script>
 

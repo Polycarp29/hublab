@@ -14,7 +14,7 @@ function initial(): Theme {
 
 export const useThemeStore = defineStore('theme', () => {
   const theme = ref<Theme>(initial())
-  const apply = (t: Theme) => { document.documentElement.className = `th-${t}` }
+  const apply = (t: Theme) => { const c = document.documentElement.classList; c.remove('th-dark', 'th-light'); c.add(`th-${t}`) }
   apply(theme.value)
   watch(theme, (t) => {
     apply(t)

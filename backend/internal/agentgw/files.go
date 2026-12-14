@@ -14,9 +14,10 @@ import (
 )
 
 var (
-	ErrNoFiles = errors.New("this server's agent is too old for this; update it")
-	ErrTimeout = errors.New("the server didn't answer in time")
-	errLost    = errors.New("the connection to the server was lost")
+	ErrNoFiles    = errors.New("this server's agent is too old for this; update it")
+	ErrNotWindows = errors.New("labhub can't do this on Windows yet")
+	ErrTimeout    = errors.New("the server didn't answer in time")
+	errLost       = errors.New("the connection to the server was lost")
 )
 
 const fsTimeout = 20 * time.Second
@@ -70,8 +71,12 @@ func (g *Gateway) featureAgent(name, feature string) (*agent, error) {
 	}
 	a.mu.Lock()
 	ok := slices.Contains(a.info.Features, feature)
+	windows := a.info.Platform == "windows"
 	a.mu.Unlock()
 	if !ok {
+		if windows {
+			return nil, ErrNotWindows
+		}
 		return nil, ErrNoFiles
 	}
 	return a, nil

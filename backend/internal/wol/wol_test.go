@@ -37,9 +37,9 @@ func TestPacket(t *testing.T) {
 func TestBroadcastOf(t *testing.T) {
 	for in, want := range map[string]string{
 		"192.168.1.38/24": "192.168.1.255",
-		"10.1.2.3/20":      "10.1.15.255",
-		"10.0.0.1/32":      "<nil>",
-		"fe80::1/64":       "<nil>",
+		"10.1.2.3/20":     "10.1.15.255",
+		"10.0.0.1/32":     "<nil>",
+		"fe80::1/64":      "<nil>",
 	} {
 		ip, n, _ := net.ParseCIDR(in)
 		n.IP = ip

@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -26,8 +28,6 @@ import (
 // socket, never on the network, so file permissions are all the access
 // control it needs. It outlives the hub connection, but not the agent.
 var desk desktop
-
-var errNotInstalled = errors.New("remote desktop isn't installed on this server")
 
 type desktop struct {
 	idleAfter time.Duration
@@ -301,7 +301,7 @@ func (a *agent) openDesktop(transfer string) error {
 	desk.addViewer(1)
 	defer desk.addViewer(-1)
 
-	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, NetDialContext: dialHub, Proxy: http.ProxyFromEnvironment}
+	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, NetDialContext: dialHub, Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsConf()}
 	ws, _, err := dialer.DialContext(a.ctx, "ws"+strings.TrimPrefix(a.transferURL, "http")+transfer, a.header)
 	if err != nil {
 		return fmt.Errorf("could not reach the hub: %w", err)

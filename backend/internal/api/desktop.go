@@ -43,7 +43,7 @@ func (api *API) desktopOp(w http.ResponseWriter, r *http.Request, name string, r
 		return true
 	case errors.As(err, &fe):
 		writeErr(w, fe.Code, fe.Msg)
-	case errors.Is(err, agentgw.ErrOffline), errors.Is(err, agentgw.ErrNoFiles):
+	case errors.Is(err, agentgw.ErrOffline), errors.Is(err, agentgw.ErrNoFiles), errors.Is(err, agentgw.ErrNotWindows):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, agentgw.ErrTimeout):
 		writeErr(w, http.StatusGatewayTimeout, err.Error())

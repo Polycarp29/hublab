@@ -17,7 +17,7 @@ const user = ref('')
 const server = ref('')
 const event = ref('')
 // must match the event names the backend writes (backend/internal/api, agentgw)
-const kinds = ['login', 'shell', 'agent', 'files', 'power', 'sync', 'desktop', 'control', 'security', 'users']
+const kinds = ['login', 'shell', 'agent', 'files', 'power', 'sync', 'desktop', 'control', 'deploy', 'script', 'uptime', 'security', 'users']
 
 async function load(append = false) {
   loading.value = true

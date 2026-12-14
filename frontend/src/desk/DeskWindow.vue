@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import LhIcon from '@/components/LhIcon.vue'
-import { place, useWindows, type Snap, type Win } from './windows'
+import WinIcon from './WinIcon.vue'
+import { place, useWindows, winApps, type Snap, type Win } from './windows'
 
-const props = defineProps<{ win: Win; area: { w: number; h: number }; active: boolean; moving: boolean }>()
+const props = defineProps<{ win: Win; area: { w: number; h: number }; active: boolean; moving: boolean; windows?: boolean }>()
 const emit = defineEmits<{ moving: [on: boolean]; preview: [snap: Snap]; close: [] }>()
 const desk = useWindows()
 
@@ -92,9 +93,18 @@ defineExpose({ frame })
 </script>
 
 <template>
-  <section class="dw" :class="{ active, full: win.snap === 'max' }" :aria-label="win.title"
+  <section class="dw" :class="{ active, full: win.snap === 'max', win11: windows }" :aria-label="win.title"
     :style="{ left: box.x + 'px', top: box.y + 'px', width: box.w + 'px', height: box.h + 'px', zIndex: win.z }">
-    <header class="tb" @pointerdown="drag" @dblclick="toggleMax">
+    <header v-if="windows" class="tb wtb" @pointerdown="drag" @dblclick="toggleMax">
+      <WinIcon :app="app.key" :size="17" />
+      <h2>{{ winApps.find((a) => a.key === app.key)?.label ?? app.label }}</h2>
+      <div class="wbtns" @dblclick.stop>
+        <button type="button" aria-label="Minimise" title="Minimise" @click="win.min = true"><LhIcon name="minus" :size="14" /></button>
+        <button type="button" :aria-label="win.snap ? 'Restore size' : 'Maximise'" :title="win.snap ? 'Restore size' : 'Maximise'" @click="desk.focus(win.id); toggleMax()"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg></button>
+        <button type="button" class="wx" aria-label="Close" title="Close" @click="emit('close')"><LhIcon name="x" :size="14" /></button>
+      </div>
+    </header>
+    <header v-else class="tb" @pointerdown="drag" @dblclick="toggleMax">
       <div class="btns" @dblclick.stop>
         <button type="button" class="c" aria-label="Close" title="Close" @click="emit('close')"><LhIcon name="x" :size="11" /></button>
         <button type="button" class="m" :aria-label="win.snap ? 'Restore size' : 'Maximise'" :title="win.snap ? 'Restore size' : 'Maximise'" @click="desk.focus(win.id); toggleMax()"><LhIcon name="expand" :size="10" /></button>
@@ -127,6 +137,14 @@ h2 { flex: 1; min-width: 0; padding-right: 60px; text-align: center; font-size: 
 .active .m :deep(svg) { background: #2ECC71; }
 .active .n :deep(svg) { background: #FFD75F; }
 .btns:hover :deep(svg), .btns button:focus-visible :deep(svg) { color: #1A1A1A; }
+.dw.win11, .dw.win11.active { border-color: var(--line); border-radius: 8px; color: var(--text); }
+.dw.win11.full { border-radius: 0; }
+.wtb, .active .wtb { padding: 0 0 0 12px; border-radius: 7px 7px 0 0; background: var(--bg); overflow: hidden; }
+.wtb h2 { padding: 0; text-align: left; font: 400 12px var(--ui); }
+.wbtns { align-self: stretch; display: flex; }
+.wbtns button { width: 46px; display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: inherit; cursor: pointer; }
+.wbtns button:hover { background: var(--hover); }
+.wbtns .wx:hover { background: #C42B1C; color: #fff; }
 iframe { flex: 1; min-height: 0; width: 100%; border: 0; border-radius: 0 0 9px 9px; background: var(--bg); }
 .full iframe { border-radius: 0; }
 iframe.still { pointer-events: none; }
